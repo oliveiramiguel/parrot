@@ -293,11 +293,14 @@ pub fn get_default_settings() -> AppSettings {
     let default_shortcut = "ctrl+space";
     #[cfg(target_os = "macos")]
     let default_shortcut = "option+space";
-    // Linux defaults use Super, which apps rarely use, since shortcuts there
-    // take their keys from every app (see PLAYBACK_BINDINGS). Checked free on
-    // Cinnamon.
+    // Linux defaults use Ctrl+Alt+Shift, which apps rarely use, since
+    // shortcuts there take their keys from every app (see PLAYBACK_BINDINGS).
+    // Not Super: desktops that open their menu with Super (Cinnamon)
+    // take the keyboard while it's held, so Super shortcuts never reach apps.
+    // Checked free on Cinnamon, VS Code and Chrome. Not Ctrl+Alt+Shift+R,
+    // which Cinnamon uses for screen recording.
     #[cfg(target_os = "linux")]
-    let default_shortcut = "super+shift+r";
+    let default_shortcut = "ctrl+alt+shift+space";
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     let default_shortcut = "alt+space";
 
@@ -315,7 +318,7 @@ pub fn get_default_settings() -> AppSettings {
     #[cfg(target_os = "macos")]
     let default_play_pause_binding = "option+p";
     #[cfg(target_os = "linux")]
-    let default_play_pause_binding = "super+t";
+    let default_play_pause_binding = "ctrl+alt+shift+t";
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let default_play_pause_binding = "alt+p";
     // On Linux the playback shortcuts start on; elsewhere they start off.
@@ -341,13 +344,13 @@ pub fn get_default_settings() -> AppSettings {
     #[cfg(target_os = "macos")]
     let (default_seek_back, default_seek_forward) = ("option+left", "option+right");
     #[cfg(target_os = "linux")]
-    let (default_seek_back, default_seek_forward) = ("super+shift+,", "super+shift+.");
+    let (default_seek_back, default_seek_forward) = ("ctrl+alt+shift+,", "ctrl+alt+shift+.");
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let (default_seek_back, default_seek_forward) = ("alt+left", "alt+right");
     #[cfg(target_os = "macos")]
     let (default_speed_down, default_speed_up) = ("option+-", "option+=");
     #[cfg(target_os = "linux")]
-    let (default_speed_down, default_speed_up) = ("super+shift+-", "super+shift+=");
+    let (default_speed_down, default_speed_up) = ("ctrl+alt+shift+-", "ctrl+alt+shift+=");
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let (default_speed_down, default_speed_up) = ("alt+-", "alt+=");
 

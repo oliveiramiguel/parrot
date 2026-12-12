@@ -17,7 +17,7 @@
 ## How it works
 
 1. Select text in any app.
-2. Press `Option+Space` on macOS, `Ctrl+Space` on Windows or `Super+Shift+R` on Linux.
+2. Press `Option+Space` on macOS, `Ctrl+Space` on Windows or `Ctrl+Alt+Shift+Space` on Linux.
 3. Parrot reads it aloud. Press the shortcut again to stop.
 
 You can change the shortcut, or turn on a pause/resume shortcut (`Option+P` on macOS, `Alt+P` on Windows), in **Settings → General**.
