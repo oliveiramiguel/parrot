@@ -75,6 +75,7 @@ const settingUpdaters: {
   show_tray_icon: (value) =>
     commands.changeShowTrayIconSetting(value as boolean),
   tts_speed: (value) => commands.changeTtsSpeedSetting(value as number),
+  seek_seconds: (value) => commands.changeSeekSecondsSetting(value as number),
 };
 
 export const useSettingsStore = create<SettingsStore>()(

@@ -35,13 +35,13 @@ tauri_panel! {
     })
 }
 
-const OVERLAY_LABEL: &str = "speaking_overlay";
+pub const OVERLAY_LABEL: &str = "speaking_overlay";
 const OVERLAY_URL: &str = "src/overlay/index.html";
 
-/// Window size in logical pixels: the 520 x 56 pill in SpeakingOverlay.css
+/// Window size in logical pixels: the 632 x 56 pill in SpeakingOverlay.css
 /// plus the 16px transparent margin around it (index.html), which leaves room
 /// for the pill's shadow.
-const OVERLAY_WIDTH: f64 = 552.0;
+const OVERLAY_WIDTH: f64 = 664.0;
 const OVERLAY_HEIGHT: f64 = 88.0;
 
 // Distance from the bottom edge to the window: the screen edge on macOS (the

@@ -1,5 +1,6 @@
 use crate::managers::tts::TTSManager;
 use crate::overlay::show_processing_overlay;
+use crate::settings;
 use log::debug;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
@@ -16,6 +17,45 @@ pub fn toggle_pause(app: &AppHandle) {
             }
         }
     }
+}
+
+/// Skips speech back or forward by the seek setting's seconds.
+pub fn seek(app: &AppHandle, forward: bool) {
+    let seconds = settings::get_settings(app).seek_seconds as f32;
+    if let Some(speech) = app.try_state::<Arc<TTSManager>>() {
+        if let Err(e) = speech.seek_by(if forward { seconds } else { -seconds }) {
+            debug!("Couldn't seek speech: {e}");
+        }
+    }
+}
+
+/// Sets the speech speed: saves it for later speech, applies it to the speech
+/// playing, and tells the windows. Returns the speed set.
+pub fn set_speed(app: &AppHandle, speed: f32) -> f32 {
+    let speed = speed.clamp(settings::MIN_TTS_SPEED, settings::MAX_TTS_SPEED);
+    let mut app_settings = settings::get_settings(app);
+    app_settings.tts_speed = speed;
+    settings::write_settings(app, app_settings);
+    if let Some(speech) = app.try_state::<Arc<TTSManager>>() {
+        speech.set_playback_speed(speed);
+    }
+    let _ = app.emit("tts-speed-changed", speed);
+    speed
+}
+
+/// Steps the speech speed to the next faster or slower one.
+pub fn step_speed(app: &AppHandle, faster: bool) -> f32 {
+    let current = settings::get_settings(app).tts_speed;
+    set_speed(
+        app,
+        settings::step_speed(&settings::SPEED_STEPS, current, faster),
+    )
+}
+
+/// Cycles the speech speed, as the overlay's speed button does.
+pub fn cycle_speed(app: &AppHandle) -> f32 {
+    let current = settings::get_settings(app).tts_speed;
+    set_speed(app, settings::cycle_speed(current))
 }
 
 /// How long to wait for the app to put the copied selection on the clipboard.
@@ -191,6 +231,10 @@ pub fn speak_selection(app: &AppHandle) {
     speech.initiate_model_load();
     let app_handle = app.clone();
     std::thread::spawn(move || {
+        // On X11 a copy sent while the shortcut is held never reaches the app
+        // with the selection, so wait for the key to come up first.
+        #[cfg(target_os = "linux")]
+        crate::shortcut::wait_for_shortcut_release(std::time::Duration::from_millis(1500));
         std::thread::sleep(std::time::Duration::from_millis(SHORTCUT_SETTLE_DELAY_MS));
 
         match get_selected_text_with_fallback(&app_handle) {

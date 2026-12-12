@@ -84,7 +84,23 @@
           },
           "play_pause": {
             "name": "Play/Pause Shortcut",
-            "description": "Pause or resume speech playback."
+            "description": "Pause or resume speech. On Linux, also starts reading the selected text when nothing is playing."
+          },
+          "seek_back": {
+            "name": "Skip Back Shortcut",
+            "description": "Go back in the speech playing, by the skip length set in Advanced."
+          },
+          "seek_forward": {
+            "name": "Skip Forward Shortcut",
+            "description": "Go forward in the speech playing, by the skip length set in Advanced."
+          },
+          "speed_down": {
+            "name": "Slower Shortcut",
+            "description": "Slow down the speech playing, down to 0.5x."
+          },
+          "speed_up": {
+            "name": "Faster Shortcut",
+            "description": "Speed up the speech playing, up to 3x."
           }
         },
         "errors": {
@@ -92,6 +108,11 @@
           "set": "Failed to set shortcut: {{error}}",
           "reset": "Failed to reset shortcut to original value"
         }
+      },
+      "playback": {
+        "title": "Playback",
+        "description": "Control the speech playing. These shortcuts take their keys only while Parrot speaks.",
+        "descriptionLinux": "Control the speech playing. On Linux these shortcuts take their keys all the time, so pick keys other apps don't use. They don't work on Wayland."
       },
       "language": {
         "title": "Language",
@@ -125,7 +146,12 @@
       },
       "ttsSpeed": {
         "title": "Speech Speed",
-        "description": "Playback speed for text-to-speech output."
+        "description": "Playback speed for text-to-speech output. Changes apply to the speech playing too."
+      },
+      "seekSeconds": {
+        "title": "Skip Length",
+        "description": "How far the skip back and skip forward controls move, in seconds of text at normal speed.",
+        "option": "{{seconds}} s"
       },
       "startHidden": {
         "label": "Start Hidden",
@@ -248,6 +274,10 @@
     "processing": "Processing...",
     "stop": "Stop",
     "pause": "Pause",
-    "resume": "Resume"
+    "resume": "Resume",
+    "skipBack": "Skip back",
+    "skipForward": "Skip forward",
+    "speed": "Speed: {{speed}}x. Click to change.",
+    "speedValue": "{{speed}}x"
   }
 }

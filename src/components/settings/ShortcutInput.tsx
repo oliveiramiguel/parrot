@@ -1,6 +1,10 @@
 import React, { useEffect, useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { getKeyName, formatKeyCombination } from "../../lib/utils/keyboard";
+import {
+  getKeyName,
+  getHeldModifiers,
+  formatKeyCombination,
+} from "../../lib/utils/keyboard";
 import { ResetButton } from "../ui/ResetButton";
 import { SettingContainer } from "../ui/SettingContainer";
 import { useSettings } from "../../hooks/useSettings";
@@ -78,11 +82,17 @@ export const ShortcutInput: React.FC<ShortcutInputProps> = ({
 
       if (!keyPressed.includes(key)) {
         setKeyPressed((prev) => [...prev, key]);
-        // Also add to recorded keys if not already there
-        if (!recordedKeys.includes(key)) {
-          setRecordedKeys((prev) => [...prev, key]);
-        }
       }
+      // Record the key, and modifiers held whose own key event the desktop
+      // kept from the page. They're not added to keyPressed, since their
+      // release may not arrive either.
+      const toRecord = [...getHeldModifiers(e, osType), key];
+      setRecordedKeys((prev) => [
+        ...prev,
+        ...toRecord.filter(
+          (k, i) => !prev.includes(k) && toRecord.indexOf(k) === i,
+        ),
+      ]);
     };
 
     const handleKeyUp = async (e: KeyboardEvent) => {

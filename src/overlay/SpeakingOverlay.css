@@ -6,7 +6,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  width: 520px;
+  position: relative;
+  width: 632px;
   height: 56px;
   padding: 0 10px 0 16px;
   background: #121412;
@@ -102,6 +103,48 @@
   display: grid;
   place-items: center;
   cursor: pointer;
+}
+
+/* Wide enough for "1.25x". */
+.control.speed {
+  width: 44px;
+  border-radius: 16px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A thin bar along the bottom of the pill: synthesized audio, and the part
+   played over it. */
+.progress {
+  position: absolute;
+  left: 28px;
+  right: 28px;
+  bottom: 5px;
+  height: 2px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Scaled, not resized, and on their own layer: on Linux the overlay is a
+   transparent window, where WebKitGTK repainting the bar left bits of old
+   captions on screen. */
+.progress-synthesized,
+.progress-played {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  will-change: transform;
+}
+
+.progress-synthesized {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.progress-played {
+  background: #9be870;
 }
 
 .control:focus-visible {

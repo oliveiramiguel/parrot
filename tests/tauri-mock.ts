@@ -30,6 +30,7 @@ export const defaultSettings = {
   show_tray_icon: true,
   start_hidden: false,
   tts_speed: 1.0,
+  seek_seconds: 5,
   update_checks_enabled: true,
 };
 

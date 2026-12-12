@@ -194,6 +194,9 @@ pub struct AppSettings {
     pub show_tray_icon: bool,
     #[serde(default = "default_tts_speed")]
     pub tts_speed: f32,
+    /// How far the skip back and skip forward controls move speech.
+    #[serde(default = "default_seek_seconds")]
+    pub seek_seconds: u32,
 }
 
 fn default_model() -> String {
@@ -243,20 +246,58 @@ fn default_tts_speed() -> f32 {
     1.0
 }
 
+/// Fastest speech speed. The time stretcher (wsola) honors up to 4x.
+pub const MAX_TTS_SPEED: f32 = 3.0;
+pub const MIN_TTS_SPEED: f32 = 0.5;
+
+/// Speeds the speed shortcuts step through: 0.5x to 3x in steps of 0.25.
+pub const SPEED_STEPS: [f32; 11] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
+/// Speeds the overlay's speed button cycles through: 1x to 3x.
+pub const SPEED_CYCLE: [f32; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
+
+fn default_seek_seconds() -> u32 {
+    5
+}
+
+/// Longest skip the seek controls can be set to.
+pub const MAX_SEEK_SECONDS: u32 = 60;
+
 pub const SETTINGS_STORE_PATH: &str = "settings_store.json";
 
 /// Shortcut binding IDs. They're keys in the saved settings file, so renaming
 /// one would drop the shortcut a user has set.
 pub const SPEAK_BINDING: &str = "speak";
 pub const PLAY_PAUSE_BINDING: &str = "play_pause";
+pub const SEEK_BACK_BINDING: &str = "seek_back";
+pub const SEEK_FORWARD_BINDING: &str = "seek_forward";
+pub const SPEED_DOWN_BINDING: &str = "speed_down";
+pub const SPEED_UP_BINDING: &str = "speed_up";
+
+/// Shortcuts that control the speech playing. Each can be turned off. Except
+/// on Linux, they're registered only while speech plays, so they don't take
+/// their keys from other apps the rest of the time.
+pub const PLAYBACK_BINDINGS: [&str; 5] = [
+    PLAY_PAUSE_BINDING,
+    SEEK_BACK_BINDING,
+    SEEK_FORWARD_BINDING,
+    SPEED_DOWN_BINDING,
+    SPEED_UP_BINDING,
+];
+
+pub fn is_playback_binding(id: &str) -> bool {
+    PLAYBACK_BINDINGS.contains(&id)
+}
 
 pub fn get_default_settings() -> AppSettings {
     #[cfg(target_os = "windows")]
     let default_shortcut = "ctrl+space";
     #[cfg(target_os = "macos")]
     let default_shortcut = "option+space";
+    // Linux defaults use Super, which apps rarely use, since shortcuts there
+    // take their keys from every app (see PLAYBACK_BINDINGS). Checked free on
+    // Cinnamon.
     #[cfg(target_os = "linux")]
-    let default_shortcut = "ctrl+space";
+    let default_shortcut = "super+shift+r";
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     let default_shortcut = "alt+space";
 
@@ -273,17 +314,81 @@ pub fn get_default_settings() -> AppSettings {
     );
     #[cfg(target_os = "macos")]
     let default_play_pause_binding = "option+p";
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let default_play_pause_binding = "super+t";
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let default_play_pause_binding = "alt+p";
+    // On Linux the playback shortcuts start on; elsewhere they start off.
+    let playback_current = |default: &str| {
+        if cfg!(target_os = "linux") {
+            default.to_string()
+        } else {
+            "disabled".to_string()
+        }
+    };
 
     bindings.insert(
         PLAY_PAUSE_BINDING.to_string(),
         ShortcutBinding {
             id: PLAY_PAUSE_BINDING.to_string(),
             name: "Play/Pause Shortcut".to_string(),
-            description: "Pause or resume speech playback.".to_string(),
+            description: "Pause or resume speech. On Linux, also starts reading the selected text when nothing is playing.".to_string(),
             default_binding: default_play_pause_binding.to_string(),
-            current_binding: "disabled".to_string(),
+            current_binding: playback_current(default_play_pause_binding),
+        },
+    );
+
+    #[cfg(target_os = "macos")]
+    let (default_seek_back, default_seek_forward) = ("option+left", "option+right");
+    #[cfg(target_os = "linux")]
+    let (default_seek_back, default_seek_forward) = ("super+shift+,", "super+shift+.");
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let (default_seek_back, default_seek_forward) = ("alt+left", "alt+right");
+    #[cfg(target_os = "macos")]
+    let (default_speed_down, default_speed_up) = ("option+-", "option+=");
+    #[cfg(target_os = "linux")]
+    let (default_speed_down, default_speed_up) = ("super+shift+-", "super+shift+=");
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let (default_speed_down, default_speed_up) = ("alt+-", "alt+=");
+
+    bindings.insert(
+        SEEK_BACK_BINDING.to_string(),
+        ShortcutBinding {
+            id: SEEK_BACK_BINDING.to_string(),
+            name: "Skip Back Shortcut".to_string(),
+            description: "Go back in the speech playing.".to_string(),
+            default_binding: default_seek_back.to_string(),
+            current_binding: playback_current(default_seek_back),
+        },
+    );
+    bindings.insert(
+        SEEK_FORWARD_BINDING.to_string(),
+        ShortcutBinding {
+            id: SEEK_FORWARD_BINDING.to_string(),
+            name: "Skip Forward Shortcut".to_string(),
+            description: "Go forward in the speech playing.".to_string(),
+            default_binding: default_seek_forward.to_string(),
+            current_binding: playback_current(default_seek_forward),
+        },
+    );
+    bindings.insert(
+        SPEED_DOWN_BINDING.to_string(),
+        ShortcutBinding {
+            id: SPEED_DOWN_BINDING.to_string(),
+            name: "Slower Shortcut".to_string(),
+            description: "Slow down the speech playing.".to_string(),
+            default_binding: default_speed_down.to_string(),
+            current_binding: playback_current(default_speed_down),
+        },
+    );
+    bindings.insert(
+        SPEED_UP_BINDING.to_string(),
+        ShortcutBinding {
+            id: SPEED_UP_BINDING.to_string(),
+            name: "Faster Shortcut".to_string(),
+            description: "Speed up the speech playing.".to_string(),
+            default_binding: default_speed_up.to_string(),
+            current_binding: playback_current(default_speed_up),
         },
     );
 
@@ -303,6 +408,7 @@ pub fn get_default_settings() -> AppSettings {
         history_retention_period: default_history_retention_period(),
         show_tray_icon: default_show_tray_icon(),
         tts_speed: default_tts_speed(),
+        seek_seconds: default_seek_seconds(),
     }
 }
 
@@ -353,6 +459,27 @@ fn valid_bindings(value: &Value) -> Map<String, Value> {
         }
     }
     valid
+}
+
+/// Updates each binding's name, description and default to this version's,
+/// so resetting a shortcut uses the current default. Returns whether any
+/// changed.
+fn refresh_binding_defaults(settings: &mut AppSettings) -> bool {
+    let mut changed = false;
+    for (id, default) in get_default_settings().bindings {
+        if let Some(binding) = settings.bindings.get_mut(&id) {
+            if binding.default_binding != default.default_binding
+                || binding.name != default.name
+                || binding.description != default.description
+            {
+                binding.default_binding = default.default_binding;
+                binding.name = default.name;
+                binding.description = default.description;
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// Adds default bindings that are missing from `settings`. Returns whether
@@ -414,7 +541,8 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
     let (mut settings, repaired) = parse_settings(&stored);
     debug!("Found existing settings: {:?}", settings);
     let added = add_missing_bindings(&mut settings);
-    if repaired || added {
+    let refreshed = refresh_binding_defaults(&mut settings);
+    if repaired || added || refreshed {
         store.set("settings", merge_into_stored(Some(stored), &settings));
     }
     settings
@@ -444,6 +572,27 @@ pub fn get_bindings(app: &AppHandle) -> HashMap<String, ShortcutBinding> {
     let settings = get_settings(app);
 
     settings.bindings
+}
+
+/// The speed after `current` in `steps`: the next faster one if `faster`,
+/// else the next slower one, staying at the ends.
+pub fn step_speed(steps: &[f32], current: f32, faster: bool) -> f32 {
+    let found = if faster {
+        steps.iter().copied().find(|&s| s > current + 0.01)
+    } else {
+        steps.iter().rev().copied().find(|&s| s < current - 0.01)
+    };
+    found.unwrap_or(current)
+}
+
+/// The speed after `current` for the overlay's button, back to the first
+/// after the last.
+pub fn cycle_speed(current: f32) -> f32 {
+    SPEED_CYCLE
+        .iter()
+        .copied()
+        .find(|&s| s > current + 0.01)
+        .unwrap_or(SPEED_CYCLE[0])
 }
 
 pub fn get_history_limit(app: &AppHandle) -> usize {
@@ -685,6 +834,57 @@ mod tests {
         let (mut settings, repaired) = parse_settings(&stored_defaults());
         assert!(!repaired);
         assert!(!add_missing_bindings(&mut settings));
+    }
+
+    #[test]
+    fn speed_steps_and_cycle() {
+        assert_eq!(step_speed(&SPEED_STEPS, 1.0, true), 1.25);
+        assert_eq!(step_speed(&SPEED_STEPS, 1.0, false), 0.75);
+        assert_eq!(step_speed(&SPEED_STEPS, 3.0, true), 3.0);
+        assert_eq!(step_speed(&SPEED_STEPS, 0.5, false), 0.5);
+        assert_eq!(step_speed(&SPEED_STEPS, 1.5, true), 1.75);
+        assert_eq!(step_speed(&SPEED_STEPS, 2.5, false), 2.25);
+        assert_eq!(cycle_speed(1.0), 1.25);
+        assert_eq!(cycle_speed(2.5), 2.75);
+        assert_eq!(cycle_speed(0.75), 1.0);
+        assert_eq!(cycle_speed(3.0), 1.0);
+    }
+
+    #[test]
+    fn playback_bindings_parse_or_are_disabled() {
+        use tauri_plugin_global_shortcut::Shortcut;
+        let bindings = get_default_settings().bindings;
+        for id in PLAYBACK_BINDINGS {
+            let binding = &bindings[id];
+            let expected = if cfg!(target_os = "linux") {
+                binding.default_binding.as_str()
+            } else {
+                "disabled"
+            };
+            assert_eq!(binding.current_binding, expected);
+            assert!(
+                binding.default_binding.parse::<Shortcut>().is_ok(),
+                "{}",
+                binding.default_binding
+            );
+        }
+    }
+
+    #[test]
+    fn stale_binding_defaults_are_refreshed() {
+        let mut settings = get_default_settings();
+        assert!(!refresh_binding_defaults(&mut settings));
+        let speak = settings.bindings.get_mut(SPEAK_BINDING).unwrap();
+        speak.default_binding = "ctrl+alt+x".to_string();
+        speak.current_binding = "ctrl+k".to_string();
+        assert!(refresh_binding_defaults(&mut settings));
+        let speak = &settings.bindings[SPEAK_BINDING];
+        assert_eq!(
+            speak.default_binding,
+            get_default_settings().bindings[SPEAK_BINDING].default_binding
+        );
+        // The shortcut the user set is kept.
+        assert_eq!(speak.current_binding, "ctrl+k");
     }
 
     #[test]

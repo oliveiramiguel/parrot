@@ -17,10 +17,12 @@
 ## How it works
 
 1. Select text in any app.
-2. Press `Option+Space` on macOS or `Ctrl+Space` on Windows and Linux.
+2. Press `Option+Space` on macOS, `Ctrl+Space` on Windows or `Super+Shift+R` on Linux.
 3. Parrot reads it aloud. Press the shortcut again to stop.
 
 You can change the shortcut, or turn on a pause/resume shortcut (`Option+P` on macOS, `Alt+P` on Windows), in **Settings → General**.
+
+While Parrot speaks, the overlay has buttons to skip back or forward, change the speed (1x to 3x, without changing the pitch) and a bar showing how far through the text you are. You can also turn on shortcuts for play/pause, skip back/forward and slower/faster in **Settings → General**, and set the skip length (5, 10, 15 or 30 seconds) in **Settings → Advanced**. On Linux these shortcuts stay registered all the time (registering them only while speaking is unreliable there), so pick keys other apps don't use; like every global shortcut, they don't work on Wayland.
 
 Speech is generated on your computer by [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), a ~200 MB model that runs on any modern CPU. Your text never leaves your device.
 

@@ -22,7 +22,7 @@ pub fn init_shortcuts(app: &AppHandle) {
 
     // Register all default shortcuts, applying user customizations
     for (id, default_binding) in default_bindings {
-        if id == settings::PLAY_PAUSE_BINDING {
+        if settings::is_playback_binding(&id) && !PLAYBACK_ALWAYS_REGISTERED {
             continue; // Skip dynamically-managed shortcuts
         }
         let binding = user_settings
@@ -30,11 +30,26 @@ pub fn init_shortcuts(app: &AppHandle) {
             .get(&id)
             .cloned()
             .unwrap_or(default_binding);
+        if is_disabled(&binding.current_binding) {
+            continue;
+        }
 
         if let Err(e) = register_shortcut(app, binding) {
             error!("Failed to register shortcut {} during init: {}", id, e);
         }
     }
+}
+
+/// Whether the playback shortcuts stay registered all the time instead of
+/// only while speech plays. On Linux, registering and unregistering global
+/// shortcuts while the app runs is unreliable (the X11 backend can hang or
+/// crash), so they're registered once, like the speak shortcut, and do
+/// nothing while no speech plays.
+pub const PLAYBACK_ALWAYS_REGISTERED: bool = cfg!(target_os = "linux");
+
+/// Whether a binding is turned off.
+pub fn is_disabled(binding: &str) -> bool {
+    binding.eq_ignore_ascii_case("disabled")
 }
 
 /// Checks that Tauri's global-shortcut plugin can register `raw`: modifiers
@@ -117,56 +132,57 @@ pub fn unregister_shortcut(app: &AppHandle, binding: ShortcutBinding) -> Result<
     Ok(())
 }
 
-/// Whether play/pause should be registered: true while speech plays.
+/// Whether the playback shortcuts should be registered: true while speech plays.
 #[cfg(not(target_os = "linux"))]
-static PLAY_PAUSE_WANTED: AtomicBool = AtomicBool::new(false);
-/// Serializes applying `PLAY_PAUSE_WANTED`, so the latest request wins even
+static PLAYBACK_WANTED: AtomicBool = AtomicBool::new(false);
+/// Serializes applying `PLAYBACK_WANTED`, so the latest request wins even
 /// when the background tasks run out of order.
 #[cfg(not(target_os = "linux"))]
-static PLAY_PAUSE_LOCK: Mutex<()> = Mutex::new(());
+static PLAYBACK_LOCK: Mutex<()> = Mutex::new(());
 
-/// Registers or unregisters play/pause to match `wanted`. Runs on a background
-/// task, because callers include the main thread, which the plugin needs.
+/// Registers or unregisters the playback shortcuts (play/pause, skip back,
+/// skip forward) to match `wanted`. Runs on a background task, because
+/// callers include the main thread, which the plugin needs.
 #[cfg(not(target_os = "linux"))]
-fn sync_play_pause_shortcut(app: &AppHandle, wanted: bool) {
-    PLAY_PAUSE_WANTED.store(wanted, Ordering::SeqCst);
+fn sync_playback_shortcuts(app: &AppHandle, wanted: bool) {
+    PLAYBACK_WANTED.store(wanted, Ordering::SeqCst);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _guard = PLAY_PAUSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let wanted = PLAY_PAUSE_WANTED.load(Ordering::SeqCst);
-        let Some(binding) = get_settings(&app)
-            .bindings
-            .get(settings::PLAY_PAUSE_BINDING)
-            .cloned()
-        else {
-            return;
-        };
-        let Ok(shortcut) = binding.current_binding.parse::<Shortcut>() else {
-            return;
-        };
-        let registered = app.global_shortcut().is_registered(shortcut);
-        if wanted && !registered {
-            let _ = register_shortcut(&app, binding);
-        } else if !wanted && registered {
-            let _ = unregister_shortcut(&app, binding);
+        let _guard = PLAYBACK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let wanted = PLAYBACK_WANTED.load(Ordering::SeqCst);
+        let bindings = get_settings(&app).bindings;
+        for id in settings::PLAYBACK_BINDINGS {
+            let Some(binding) = bindings.get(id).cloned() else {
+                continue;
+            };
+            // "disabled" doesn't parse, so turned-off shortcuts are skipped.
+            let Ok(shortcut) = binding.current_binding.parse::<Shortcut>() else {
+                continue;
+            };
+            let registered = app.global_shortcut().is_registered(shortcut);
+            if wanted && !registered {
+                let _ = register_shortcut(&app, binding);
+            } else if !wanted && registered {
+                let _ = unregister_shortcut(&app, binding);
+            }
         }
     });
 }
 
-/// Register the play/pause shortcut (called when speaking starts). Not
-/// supported on Linux.
-pub fn register_play_pause_shortcut(app: &AppHandle) {
+/// Register the playback shortcuts (called when speaking starts). On Linux
+/// they're registered at startup instead.
+pub fn register_playback_shortcuts(app: &AppHandle) {
     #[cfg(target_os = "linux")]
     let _ = app;
     #[cfg(not(target_os = "linux"))]
-    sync_play_pause_shortcut(app, true);
+    sync_playback_shortcuts(app, true);
 }
 
-/// Unregister the play/pause shortcut (called when speaking stops). Not
-/// supported on Linux.
-pub fn unregister_play_pause_shortcut(app: &AppHandle) {
+/// Unregister the playback shortcuts (called when speaking stops). On Linux
+/// they stay registered.
+pub fn unregister_playback_shortcuts(app: &AppHandle) {
     #[cfg(target_os = "linux")]
     let _ = app;
     #[cfg(not(target_os = "linux"))]
-    sync_play_pause_shortcut(app, false);
+    sync_playback_shortcuts(app, false);
 }

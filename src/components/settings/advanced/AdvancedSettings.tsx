@@ -8,6 +8,7 @@ import { AutostartToggle } from "../AutostartToggle";
 import { ShowTrayIcon } from "../ShowTrayIcon";
 import { HistoryRetention } from "../HistoryRetention";
 import { TtsSpeed } from "../TtsSpeed";
+import { SeekSeconds } from "../SeekSeconds";
 import { LogLevelSelector } from "../debug";
 import { UpdateChecksToggle } from "../UpdateChecksToggle";
 
@@ -28,6 +29,7 @@ export const AdvancedSettings: React.FC = () => {
 
       <SettingsGroup title={t("settings.advanced.groups.speech")}>
         <TtsSpeed />
+        <SeekSeconds />
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.advanced.groups.history")}>

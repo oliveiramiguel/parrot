@@ -3,20 +3,21 @@ use crate::model_families::{self, LoadContext, SpeechEngine};
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
 use log::{debug, error, info};
-use rodio::buffer::SamplesBuffer;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
 use serde::Serialize;
-use std::num::NonZero;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{EngineType, ModelManager};
-use crate::overlay::{hide_speaking_overlay, show_overlay_caption, show_speaking_overlay};
+use crate::overlay::{
+    hide_speaking_overlay, show_overlay_caption, show_speaking_overlay, OVERLAY_LABEL,
+};
+use crate::playback::{BufferSource, PlaybackBuffer};
 use crate::settings::{get_settings, ModelUnloadTimeout};
 use crate::text_normalization::normalize_text_for_tts;
 
@@ -57,6 +58,8 @@ enum TtsLifecycleState {
 struct ActiveSink {
     request_id: u64,
     sink: Arc<Player>,
+    /// The audio being played, once the first chunk is synthesized.
+    playback: Option<Arc<PlaybackBuffer>>,
 }
 
 pub struct TTSManager {
@@ -391,6 +394,52 @@ impl TTSManager {
         }
     }
 
+    /// Whether speech is being prepared, playing or paused.
+    pub fn has_active_request(&self) -> bool {
+        self.active_request.load(Ordering::SeqCst) != 0
+    }
+
+    /// Whether speech is playing or paused (not idle or still processing).
+    pub fn is_playing(&self) -> bool {
+        matches!(
+            self.current_lifecycle_state(),
+            TtsLifecycleState::Speaking | TtsLifecycleState::Paused
+        )
+    }
+
+    /// The track of the speech playing, once its first chunk is synthesized.
+    fn active_playback(&self) -> Option<Arc<PlaybackBuffer>> {
+        let sink_guard = self.current_sink.lock().unwrap_or_else(|p| p.into_inner());
+        sink_guard.as_ref()?.playback.clone()
+    }
+
+    /// Moves speech back (negative) or forward by `seconds` of the text read
+    /// at normal speed, so at 2x a 10 s skip covers 5 s of listening. Past
+    /// the audio synthesized so far, playback waits for synthesis to get there.
+    pub fn seek_by(&self, seconds: f32) -> Result<()> {
+        if !self.is_playing() {
+            return Err(anyhow!("No active TTS playback"));
+        }
+        let playback = self
+            .active_playback()
+            .ok_or_else(|| anyhow!("No active TTS playback"))?;
+        let rate = playback.sample_rate() as f32;
+        let position = playback.seek_by((seconds * rate).round() as i64);
+        debug!(
+            "Seeked TTS playback by {seconds}s to {:.2}s",
+            position as f32 / rate
+        );
+        Ok(())
+    }
+
+    /// Changes the speed of the speech playing, if any. Later speech reads
+    /// the speed from the settings.
+    pub fn set_playback_speed(&self, speed: f32) {
+        if let Some(playback) = self.active_playback() {
+            playback.set_speed(speed);
+        }
+    }
+
     /// Synthesize and play for a previously-started request.
     pub fn speak(&self, text: String, request_id: u64) {
         // Record activity timestamp for idle watcher
@@ -448,7 +497,6 @@ impl TTSManager {
             }
 
             let tts_settings = get_settings(&app_handle);
-            let tts_speed = tts_settings.tts_speed;
             let normalized_text = normalize_text_for_tts(&text);
 
             debug!(
@@ -496,6 +544,7 @@ impl TTSManager {
                 *sink_guard = Some(ActiveSink {
                     request_id,
                     sink: shared_sink.clone(),
+                    playback: None,
                 });
             }
 
@@ -526,10 +575,9 @@ impl TTSManager {
             let mut collected_samples: Vec<f32> = Vec::new();
             let mut collected_sample_rate: u32 = 24000;
             let mut crossfade_tail: Option<Vec<f32>> = None;
-            // Sends each chunk to the overlay updater thread as it is
-            // appended to the audio sink.
-            let (chunk_tx, chunk_rx) = mpsc::channel::<ChunkPlayback>();
-            let mut chunk_rx = Some(chunk_rx);
+            // The audio played so far, created with the first chunk's sample
+            // rate. Seeking moves around in it.
+            let mut playback: Option<Arc<PlaybackBuffer>> = None;
 
             for (chunk_index, chunk) in chunks.iter().enumerate() {
                 if !request_is_active(&generation, &active_request, request_id) {
@@ -561,9 +609,10 @@ impl TTSManager {
                     return;
                 }
 
-                // Synthesize WITHOUT holding the mutex lock.
+                // Synthesize WITHOUT holding the mutex lock, at normal speed:
+                // the player applies the speed, so it can change mid-speech.
                 let synth_result = kokoro_engine
-                    .synthesize(chunk, &selected_voice, tts_speed)
+                    .synthesize(chunk, &selected_voice, 1.0)
                     .map_err(|e| format!("TTS synthesis failed: {}", e));
 
                 // Put engine back (brief lock, just a swap).
@@ -609,22 +658,19 @@ impl TTSManager {
                     crossfade_tail = Some(samples[split..].to_vec());
                     samples.truncate(split);
                 }
-                // Use the post-trim sample count (what's actually appended to
-                // the sink now) rather than chunk_audio_seconds (pre-trim) so
-                // the overlay updater's timing doesn't drift ahead
-                // of real playback by CROSSFADE_SAMPLES on every chunk.
-                let appended_audio_seconds = samples.len() as f32 / synthesis.sample_rate as f32;
-                shared_sink.append(SamplesBuffer::new(
-                    NonZero::new(1u16).unwrap(),
-                    NonZero::new(synthesis.sample_rate).unwrap(),
-                    samples,
-                ));
-                // Feed the overlay updater thread so it can follow this
-                // chunk's playback.
-                let _ = chunk_tx.send(ChunkPlayback {
-                    index: chunk_index,
-                    duration_secs: appended_audio_seconds,
+                let sample_rate = synthesis.sample_rate;
+                let buffer = playback.get_or_insert_with(|| {
+                    // Read now, so a change made while processing applies.
+                    let speed = get_settings(&app_handle).tts_speed;
+                    let _ = app_handle.emit("tts-speed-changed", speed);
+                    let chunk_chars: Vec<usize> =
+                        chunks.iter().map(|chunk| chunk.chars().count()).collect();
+                    let buffer = PlaybackBuffer::new(sample_rate, speed, &chunk_chars);
+                    shared_sink.append(BufferSource::new(Arc::clone(&buffer)));
+                    set_sink_playback(&current_sink, request_id, Arc::clone(&buffer));
+                    buffer
                 });
+                buffer.append_chunk(chunk_index, &samples);
 
                 if !started_playback {
                     if !request_is_active(&generation, &active_request, request_id) {
@@ -637,27 +683,26 @@ impl TTSManager {
                         .first()
                         .and_then(|chunk| caption_pages(chunk).into_iter().next());
                     show_speaking_overlay(&app_handle, first_caption);
-                    crate::shortcut::register_play_pause_shortcut(&app_handle);
+                    crate::shortcut::register_playback_shortcuts(&app_handle);
                     shared_sink.play();
 
                     // Spawn the overlay updater: follows playback to show
-                    // captions, pausing with playback.
-                    if let Some(rx) = chunk_rx.take() {
-                        let overlay_chunks = Arc::clone(&chunks);
-                        let overlay_lifecycle = Arc::clone(&lifecycle_state);
-                        let overlay_generation = Arc::clone(&generation);
-                        let overlay_app = app_handle.clone();
-                        thread::spawn(move || {
-                            overlay_updater(
-                                rx,
-                                &overlay_chunks,
-                                &overlay_lifecycle,
-                                &overlay_generation,
-                                request_id,
-                                &overlay_app,
-                            );
-                        });
-                    }
+                    // captions, pausing and seeking with playback.
+                    let overlay_playback = Arc::clone(buffer);
+                    let overlay_chunks = Arc::clone(&chunks);
+                    let overlay_lifecycle = Arc::clone(&lifecycle_state);
+                    let overlay_generation = Arc::clone(&generation);
+                    let overlay_app = app_handle.clone();
+                    thread::spawn(move || {
+                        overlay_updater(
+                            &overlay_playback,
+                            &overlay_chunks,
+                            &overlay_lifecycle,
+                            &overlay_generation,
+                            request_id,
+                            &overlay_app,
+                        );
+                    });
 
                     let overall_rtf = total_synth_secs / buffered_seconds.max(0.001);
                     info!(
@@ -680,16 +725,13 @@ impl TTSManager {
                 );
             }
 
-            // Drop the sender so the overlay updater thread knows no more chunks are coming.
-            drop(chunk_tx);
-
-            // Flush any held-back crossfade tail from the final chunk
-            if let Some(tail) = crossfade_tail.take() {
-                shared_sink.append(SamplesBuffer::new(
-                    NonZero::new(1u16).unwrap(),
-                    NonZero::new(collected_sample_rate).unwrap(),
-                    tail,
-                ));
+            // Flush any held-back crossfade tail from the final chunk, and
+            // let the source end once everything has played.
+            if let Some(buffer) = &playback {
+                if let Some(tail) = crossfade_tail.take() {
+                    buffer.extend_last_chunk(&tail);
+                }
+                buffer.finish();
             }
 
             if !started_playback {
@@ -794,112 +836,107 @@ impl TTSManager {
     }
 }
 
-/// One chunk as appended to the audio sink, for the overlay to follow.
-struct ChunkPlayback {
-    index: usize,
-    duration_secs: f32,
+/// How far through the speech playback is, for the overlay's progress bar.
+#[derive(Clone, Serialize, PartialEq)]
+struct PlaybackProgress {
+    /// Share of the speech played (0..1).
+    played: f32,
+    /// Share of the speech synthesized so far (0..1).
+    synthesized: f32,
 }
 
-/// Runs on a dedicated thread. Receives each chunk from the synthesis loop in
-/// playback order and follows its playback, updating the overlay's caption as
-/// the audio plays.
+/// Runs on a dedicated thread. Follows the playback position, which pausing
+/// stops and seeking moves, and shows the caption being spoken and the
+/// progress through the whole speech. A chunk longer than one caption is
+/// shown as several, each for its share of the chunk's audio by character
+/// count.
 ///
-/// Exits when the request ends or all chunks have played.
+/// Exits when the request ends or all audio has played.
 fn overlay_updater(
-    rx: mpsc::Receiver<ChunkPlayback>,
+    playback: &PlaybackBuffer,
     chunks: &[String],
     lifecycle_state: &AtomicU8,
     generation: &AtomicU64,
     request_id: u64,
     app_handle: &AppHandle,
 ) {
+    // show_speaking_overlay already shows the first chunk's first caption.
+    let mut shown = (0, 0);
+    // The captions of the chunk playing, with where each ends (0..1).
+    let mut pages: Option<(usize, Vec<String>, Vec<f32>)> = None;
+    let mut last_progress: Option<PlaybackProgress> = None;
     loop {
-        // Waiting here also covers a chunk whose synthesis lags behind
-        // playback: its captions start when its audio does.
-        let playback = match rx.recv_timeout(OVERLAY_TICK) {
-            Ok(playback) => playback,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if generation.load(Ordering::SeqCst) != request_id {
-                    return;
-                }
-                continue;
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        };
-        let Some(chunk) = chunks.get(playback.index) else {
-            continue;
-        };
-        if !follow_chunk(
-            &playback,
-            chunk,
-            lifecycle_state,
-            generation,
-            request_id,
-            app_handle,
-        ) {
+        if generation.load(Ordering::SeqCst) != request_id {
             return;
         }
+        let state = lifecycle_state.load(Ordering::SeqCst);
+        if state != TtsLifecycleState::Speaking as u8 && state != TtsLifecycleState::Paused as u8 {
+            return;
+        }
+        if playback.has_ended() {
+            return;
+        }
+
+        let played = playback.played();
+        if let Some((chunk_index, progress)) = playback.chunk_at(played) {
+            if pages
+                .as_ref()
+                .is_none_or(|(index, ..)| *index != chunk_index)
+            {
+                pages = chunks.get(chunk_index).map(|chunk| {
+                    let captions = caption_pages(chunk);
+                    let ends = caption_ends(&captions);
+                    (chunk_index, captions, ends)
+                });
+            }
+            if let Some((_, captions, ends)) = &pages {
+                let caption_idx = ends
+                    .iter()
+                    .position(|&end| progress < end)
+                    .unwrap_or(captions.len().saturating_sub(1));
+                if shown != (chunk_index, caption_idx) {
+                    if let Some(caption) = captions.get(caption_idx) {
+                        show_overlay_caption(app_handle, caption);
+                    }
+                    shown = (chunk_index, caption_idx);
+                }
+            }
+        }
+
+        let (synthesized, estimated_len) = playback.progress();
+        let estimated_total = estimated_len.max(1) as f32;
+        let progress = PlaybackProgress {
+            played: (played as f32 / estimated_total).min(1.0),
+            synthesized: (synthesized as f32 / estimated_total).min(1.0),
+        };
+        let moved = last_progress.as_ref().is_none_or(|last| {
+            (last.played - progress.played).abs() >= 0.002
+                || (last.synthesized - progress.synthesized).abs() >= 0.002
+        });
+        if moved {
+            let _ = app_handle.emit_to(OVERLAY_LABEL, "tts-progress", progress.clone());
+            last_progress = Some(progress);
+        }
+
+        thread::sleep(OVERLAY_TICK);
     }
 }
 
-/// Updates the caption through one chunk's playback, on a clock that stops
-/// while playback is paused. A chunk longer than one caption is shown as
-/// several, each for its share of the audio by character count.
-/// Returns false if the request ended first.
-fn follow_chunk(
-    playback: &ChunkPlayback,
-    chunk: &str,
-    lifecycle_state: &AtomicU8,
-    generation: &AtomicU64,
-    request_id: u64,
-    app_handle: &AppHandle,
-) -> bool {
-    let captions = caption_pages(chunk);
-    let duration = Duration::from_secs_f32(playback.duration_secs);
-    let total_chars = captions.iter().map(|c| c.chars().count()).sum::<usize>() as f32;
+/// Where each caption ends, as a share (0..1) of its chunk's characters.
+fn caption_ends(captions: &[String]) -> Vec<f32> {
+    let total_chars = captions
+        .iter()
+        .map(|c| c.chars().count())
+        .sum::<usize>()
+        .max(1) as f32;
     let mut chars_so_far = 0;
-    let caption_ends: Vec<Duration> = captions
+    captions
         .iter()
         .map(|caption| {
             chars_so_far += caption.chars().count();
-            duration.mul_f32(chars_so_far as f32 / total_chars)
+            chars_so_far as f32 / total_chars
         })
-        .collect();
-
-    // show_speaking_overlay already shows the first chunk's first caption.
-    if playback.index > 0 {
-        if let Some(caption) = captions.first() {
-            show_overlay_caption(app_handle, caption);
-        }
-    }
-
-    let mut caption_idx = 0;
-    let mut elapsed = Duration::ZERO;
-    while elapsed < duration {
-        if generation.load(Ordering::SeqCst) != request_id {
-            return false;
-        }
-        let state = lifecycle_state.load(Ordering::SeqCst);
-        if state == TtsLifecycleState::Paused as u8 {
-            thread::sleep(OVERLAY_TICK);
-            continue;
-        }
-        if state != TtsLifecycleState::Speaking as u8 {
-            return false;
-        }
-
-        while caption_idx + 1 < captions.len() && elapsed >= caption_ends[caption_idx] {
-            caption_idx += 1;
-            show_overlay_caption(app_handle, &captions[caption_idx]);
-        }
-
-        // Advance by the time that actually passed, so oversleeping doesn't
-        // accumulate into the overlay lagging behind the audio.
-        let started = Instant::now();
-        thread::sleep(OVERLAY_TICK.min(duration - elapsed));
-        elapsed += started.elapsed();
-    }
-    true
+        .collect()
 }
 
 /// Linear crossfade: blend `prev_tail` into the beginning of `samples`.
@@ -1017,7 +1054,7 @@ fn set_idle_and_cleanup_for_request(
 /// Hides the overlay and releases the play/pause shortcut, however speech ends.
 fn end_speech_ui(app_handle: &AppHandle) {
     hide_speaking_overlay(app_handle);
-    crate::shortcut::unregister_play_pause_shortcut(app_handle);
+    crate::shortcut::unregister_playback_shortcuts(app_handle);
 }
 
 fn clear_active_request_if_owned(active_request: &Arc<AtomicU64>, request_id: u64) {
@@ -1124,6 +1161,22 @@ fn normalize_kokoro_language_code(language: Option<&str>) -> Option<&'static str
         "pt" => Some("pt-br"),
         "zh" => Some("cmn"),
         _ => None,
+    }
+}
+
+/// Gives the request's sink the buffer it plays, so it can be seeked.
+fn set_sink_playback(
+    current_sink: &Arc<Mutex<Option<ActiveSink>>>,
+    request_id: u64,
+    playback: Arc<PlaybackBuffer>,
+) {
+    if let Ok(mut sink_guard) = current_sink.lock() {
+        if let Some(active_sink) = sink_guard
+            .as_mut()
+            .filter(|active_sink| active_sink.request_id == request_id)
+        {
+            active_sink.playback = Some(playback);
+        }
     }
 }
 
@@ -1267,7 +1320,7 @@ const OVERLAY_TICK: Duration = Duration::from_millis(50);
 #[cfg(test)]
 mod tests {
     use super::{
-        caption_pages, normalize_kokoro_language_code, request_is_active,
+        caption_ends, caption_pages, normalize_kokoro_language_code, request_is_active,
         select_kokoro_voice_for_text, select_voice_for_language, sentence_language,
         split_for_playback, take_engine_for_active_request, CAPTION_MAX_CHARS,
         FIRST_CHUNK_MAX_CHARS,
@@ -1591,6 +1644,12 @@ Finally, the third paragraph closes the test. If you can hear this sentence, pla
             worker.join().expect("worker thread should join"),
             "take_engine should abort when request is cancelled"
         );
+    }
+
+    #[test]
+    fn caption_ends_split_a_chunk_by_characters() {
+        let captions = vec!["abc".to_string(), "d".to_string()];
+        assert_eq!(caption_ends(&captions), vec![0.75, 1.0]);
     }
 
     #[test]

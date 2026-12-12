@@ -29,6 +29,12 @@ function App() {
   const [isReturningUser, setIsReturningUser] = useState(false);
   const [currentSection, setCurrentSection] =
     useState<SidebarSection>("general");
+  // Each section opens at its top. Otherwise a section shorter than the
+  // scroll position of the one before opens scrolled past its content.
+  const contentRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 });
+  }, [currentSection]);
   // Loads settings into the store on startup.
   useSettings();
   const refreshOutputDevices = useSettingsStore(
@@ -159,7 +165,7 @@ function App() {
         />
         {/* Scrollable content area */}
         <div className="flex-1 flex flex-col overflow-hidden">
-          <div className="flex-1 overflow-y-auto">
+          <div ref={contentRef} className="flex-1 overflow-y-auto">
             <div className="flex flex-col items-center p-4 gap-4">
               {renderSettingsContent(currentSection)}
             </div>

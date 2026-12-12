@@ -1,8 +1,10 @@
-import React from "react";
+import React, { useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { Dropdown } from "../ui/Dropdown";
 import { SettingContainer } from "../ui/SettingContainer";
 import { useSettings } from "../../hooks/useSettings";
+import { useSettingsStore } from "../../stores/settingsStore";
 
 export const TtsSpeed: React.FC = React.memo(() => {
   const { t } = useTranslation();
@@ -10,14 +12,21 @@ export const TtsSpeed: React.FC = React.memo(() => {
 
   const ttsSpeed = getSetting("tts_speed") ?? 1.0;
 
-  const options = [
-    { value: "0.5", label: "0.5x" },
-    { value: "0.75", label: "0.75x" },
-    { value: "1", label: "1.0x" },
-    { value: "1.25", label: "1.25x" },
-    { value: "1.5", label: "1.5x" },
-    { value: "2", label: "2.0x" },
-  ];
+  // The overlay and the speed shortcuts change the speed too.
+  useEffect(() => {
+    const unlisten = listen("tts-speed-changed", () =>
+      useSettingsStore.getState().refreshSettings(),
+    );
+    return () => {
+      unlisten.then((stop) => stop());
+    };
+  }, []);
+
+  // 0.5x to 3x in steps of 0.25, as the speed shortcuts step.
+  const options = Array.from({ length: 11 }, (_, i) => {
+    const speed = 0.5 + i * 0.25;
+    return { value: String(speed), label: `${speed.toFixed(2)}x` };
+  });
 
   return (
     <SettingContainer

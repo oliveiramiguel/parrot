@@ -5,6 +5,23 @@
 export type OSType = "macos" | "windows" | "linux" | "unknown";
 
 /**
+ * The modifiers held during a key event, named as getKeyName names them.
+ * Desktops can keep a modifier's own key event from the page (Cinnamon takes
+ * Super for its menu), but the event's modifier flags still show it.
+ */
+export const getHeldModifiers = (
+  e: KeyboardEvent,
+  osType: OSType = "unknown",
+): string[] => {
+  const held: string[] = [];
+  if (e.ctrlKey) held.push("ctrl");
+  if (e.shiftKey) held.push("shift");
+  if (e.altKey) held.push(osType === "macos" ? "option" : "alt");
+  if (e.metaKey) held.push(osType === "macos" ? "command" : "super");
+  return held;
+};
+
+/**
  * Extract a consistent key name from a KeyboardEvent
  * This function provides cross-platform keyboard event handling
  * and returns key names appropriate for the target operating system

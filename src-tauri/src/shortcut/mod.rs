@@ -3,6 +3,8 @@
 mod handler;
 mod tauri_impl;
 
+pub use handler::wait_for_shortcut_release;
+
 use log::{error, warn};
 use serde::Serialize;
 use specta::Type;
@@ -14,7 +16,10 @@ use tauri_plugin_global_shortcut::Shortcut;
 use crate::settings::{self, get_settings, ModelUnloadTimeout, OverlayPosition, ShortcutBinding};
 use crate::tray;
 
-use tauri_impl::{register_shortcut, unregister_shortcut, validate_shortcut};
+use tauri_impl::{
+    is_disabled, register_shortcut, unregister_shortcut, validate_shortcut,
+    PLAYBACK_ALWAYS_REGISTERED,
+};
 
 /// Registers the saved shortcuts with Tauri's global-shortcut plugin.
 pub fn init_shortcuts(app: &AppHandle) {
@@ -35,7 +40,10 @@ fn reset_incompatible_bindings(bindings: &mut HashMap<String, ShortcutBinding>) 
         let Some(default) = defaults.get(id) else {
             continue;
         };
-        if binding.current_binding == default.current_binding {
+        // A shortcut turned off stays off.
+        if binding.current_binding == default.current_binding
+            || (settings::is_playback_binding(id) && is_disabled(&binding.current_binding))
+        {
             continue;
         }
         if let Err(e) = validate_shortcut(&binding.current_binding) {
@@ -67,29 +75,32 @@ fn shortcut_in_use(
     })
 }
 
-fn play_pause_disabled(settings: &settings::AppSettings) -> bool {
-    settings
-        .bindings
-        .get(settings::PLAY_PAUSE_BINDING)
-        .is_none_or(|binding| binding.current_binding.eq_ignore_ascii_case("disabled"))
+/// Whether every playback shortcut (play/pause, skip back, skip forward) is off.
+fn playback_shortcuts_disabled(settings: &settings::AppSettings) -> bool {
+    settings::PLAYBACK_BINDINGS.iter().all(|id| {
+        settings
+            .bindings
+            .get(*id)
+            .is_none_or(|binding| is_disabled(&binding.current_binding))
+    })
 }
 
-/// Register the play/pause shortcut (called when speaking starts)
-pub fn register_play_pause_shortcut(app: &AppHandle) {
+/// Register the playback shortcuts (called when speaking starts)
+pub fn register_playback_shortcuts(app: &AppHandle) {
     let settings = get_settings(app);
-    if play_pause_disabled(&settings) {
+    if playback_shortcuts_disabled(&settings) {
         return;
     }
-    tauri_impl::register_play_pause_shortcut(app);
+    tauri_impl::register_playback_shortcuts(app);
 }
 
-/// Unregister the play/pause shortcut (called when speaking stops)
-pub fn unregister_play_pause_shortcut(app: &AppHandle) {
+/// Unregister the playback shortcuts (called when speaking stops)
+pub fn unregister_playback_shortcuts(app: &AppHandle) {
     let settings = get_settings(app);
-    if play_pause_disabled(&settings) {
+    if playback_shortcuts_disabled(&settings) {
         return;
     }
-    tauri_impl::unregister_play_pause_shortcut(app);
+    tauri_impl::unregister_playback_shortcuts(app);
 }
 
 // ============================================================================
@@ -117,11 +128,11 @@ pub fn change_binding(
 
     let mut settings = settings::get_settings(&app);
 
-    // Only play/pause can be turned off ("disabled"). Anything else must be a
+    // Only the playback shortcuts can be turned off ("disabled"). Anything else must be a
     // registrable shortcut that no other binding uses. Checked before the old
     // shortcut is unregistered, so a rejected change leaves it working.
-    if binding.eq_ignore_ascii_case("disabled") {
-        if id != settings::PLAY_PAUSE_BINDING {
+    if is_disabled(&binding) {
+        if !settings::is_playback_binding(&id) {
             return Err("This shortcut can't be turned off".to_string());
         }
     } else {
@@ -163,7 +174,7 @@ pub fn change_binding(
 
     // Dynamically-managed shortcuts: just update settings without re-registering.
     // They are registered/unregistered based on TTS lifecycle state.
-    if id == settings::PLAY_PAUSE_BINDING {
+    if settings::is_playback_binding(&id) && !PLAYBACK_ALWAYS_REGISTERED {
         if let Some(mut b) = settings.bindings.get(&id).cloned() {
             b.current_binding = binding;
             settings.bindings.insert(id.clone(), b.clone());
@@ -177,17 +188,24 @@ pub fn change_binding(
     }
 
     // Unregister the existing binding
-    if let Err(e) = unregister_shortcut(&app, binding_to_modify.clone()) {
-        let error_msg = format!("Failed to unregister shortcut: {}", e);
-        error!("change_binding error: {}", error_msg);
+    if !is_disabled(&binding_to_modify.current_binding) {
+        if let Err(e) = unregister_shortcut(&app, binding_to_modify.clone()) {
+            let error_msg = format!("Failed to unregister shortcut: {}", e);
+            error!("change_binding error: {}", error_msg);
+        }
     }
 
     // Create an updated binding
     let mut updated_binding = binding_to_modify;
     updated_binding.current_binding = binding;
 
-    // Register the new binding
-    if let Err(e) = register_shortcut(&app, updated_binding.clone()) {
+    // Register the new binding, unless it was turned off
+    let register_result = if is_disabled(&updated_binding.current_binding) {
+        Ok(())
+    } else {
+        register_shortcut(&app, updated_binding.clone())
+    };
+    if let Err(e) = register_result {
         let error_msg = format!("Failed to register shortcut: {}", e);
         error!("change_binding error: {}", error_msg);
         return Ok(BindingResponse {
@@ -214,7 +232,9 @@ pub fn change_binding(
 #[tauri::command]
 #[specta::specta]
 pub fn reset_binding(app: AppHandle, id: String) -> Result<BindingResponse, String> {
-    let binding = settings::get_bindings(&app)
+    // This version's default, not the one saved with the settings.
+    let binding = settings::get_default_settings()
+        .bindings
         .remove(&id)
         .ok_or_else(|| format!("Unknown shortcut '{id}'"))?;
     change_binding(app, id, binding.default_binding)
@@ -225,11 +245,16 @@ pub fn reset_binding(app: AppHandle, id: String) -> Result<BindingResponse, Stri
 #[tauri::command]
 #[specta::specta]
 pub fn suspend_binding(app: AppHandle, id: String) -> Result<(), String> {
-    // Play/pause is registered only while speech plays (see tts.rs).
-    if id == settings::PLAY_PAUSE_BINDING {
+    // Playback shortcuts are registered only while speech plays (see tts.rs),
+    // except on Linux.
+    if settings::is_playback_binding(&id) && !PLAYBACK_ALWAYS_REGISTERED {
         return Ok(());
     }
-    if let Some(b) = settings::get_bindings(&app).get(&id).cloned() {
+    if let Some(b) = settings::get_bindings(&app)
+        .get(&id)
+        .filter(|b| !is_disabled(&b.current_binding))
+        .cloned()
+    {
         if let Err(e) = unregister_shortcut(&app, b) {
             error!("suspend_binding error for id '{}': {}", id, e);
             return Err(e);
@@ -242,11 +267,16 @@ pub fn suspend_binding(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub fn resume_binding(app: AppHandle, id: String) -> Result<(), String> {
-    // Play/pause is registered only while speech plays (see tts.rs).
-    if id == settings::PLAY_PAUSE_BINDING {
+    // Playback shortcuts are registered only while speech plays (see tts.rs),
+    // except on Linux.
+    if settings::is_playback_binding(&id) && !PLAYBACK_ALWAYS_REGISTERED {
         return Ok(());
     }
-    if let Some(b) = settings::get_bindings(&app).get(&id).cloned() {
+    if let Some(b) = settings::get_bindings(&app)
+        .get(&id)
+        .filter(|b| !is_disabled(&b.current_binding))
+        .cloned()
+    {
         if let Err(e) = register_shortcut(&app, b) {
             error!("resume_binding error for id '{}': {}", id, e);
             return Err(e);
@@ -356,8 +386,16 @@ pub fn change_show_tray_icon_setting(app: AppHandle, enabled: bool) -> Result<()
 #[tauri::command]
 #[specta::specta]
 pub fn change_tts_speed_setting(app: AppHandle, speed: f32) -> Result<(), String> {
+    // Also changes the speed of the speech playing.
+    crate::actions::set_speed(&app, speed);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_seek_seconds_setting(app: AppHandle, seconds: u32) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
-    settings.tts_speed = speed.clamp(0.5, 2.0);
+    settings.seek_seconds = seconds.clamp(1, settings::MAX_SEEK_SECONDS);
     settings::write_settings(&app, settings);
     Ok(())
 }
@@ -366,9 +404,14 @@ pub fn change_tts_speed_setting(app: AppHandle, speed: f32) -> Result<(), String
 mod tests {
     use super::*;
 
+    /// Default bindings with speak set to `shortcut` and the playback
+    /// shortcuts off, as they start everywhere but Linux.
     fn bindings_with_speak(shortcut: &str) -> HashMap<String, ShortcutBinding> {
         let mut bindings = settings::get_default_settings().bindings;
         bindings.get_mut("speak").unwrap().current_binding = shortcut.to_string();
+        for id in settings::PLAYBACK_BINDINGS {
+            bindings.get_mut(id).unwrap().current_binding = "disabled".to_string();
+        }
         bindings
     }
 
@@ -412,6 +455,15 @@ mod tests {
             let mut bindings = bindings_with_speak(shortcut);
             assert!(!reset_incompatible_bindings(&mut bindings), "{shortcut}");
             assert_eq!(bindings["speak"].current_binding, shortcut);
+        }
+    }
+
+    #[test]
+    fn turned_off_playback_shortcuts_stay_off() {
+        let mut bindings = bindings_with_speak("ctrl+shift+k");
+        assert!(!reset_incompatible_bindings(&mut bindings));
+        for id in settings::PLAYBACK_BINDINGS {
+            assert_eq!(bindings[id].current_binding, "disabled");
         }
     }
 

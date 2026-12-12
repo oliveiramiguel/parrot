@@ -6,6 +6,7 @@ mod input;
 mod managers;
 mod model_families;
 mod overlay;
+mod playback;
 mod settings;
 mod shortcut;
 #[cfg(unix)]
@@ -300,6 +301,7 @@ pub fn run() {
         shortcut::change_update_checks_setting,
         shortcut::change_show_tray_icon_setting,
         shortcut::change_tts_speed_setting,
+        shortcut::change_seek_seconds_setting,
         commands::cancel_operation,
         commands::get_app_dir_path,
         commands::get_app_settings,
@@ -322,6 +324,8 @@ pub fn run() {
         commands::models::has_any_models_available,
         commands::preload_tts_model,
         commands::toggle_tts_pause,
+        commands::seek_tts,
+        commands::cycle_tts_speed,
         commands::audio::get_available_output_devices,
         commands::audio::set_selected_output_device,
         commands::history::get_history_entries,
