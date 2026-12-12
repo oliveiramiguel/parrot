@@ -3,7 +3,6 @@
 use log::warn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 use crate::actions::{seek, step_speed, toggle_pause};
@@ -21,7 +20,9 @@ static SHORTCUT_HELD: AtomicBool = AtomicBool::new(false);
 /// the app that registered a shortcut receives every key event while its key
 /// is held, so a copy keystroke sent before then reaches Parrot instead of
 /// the app with the selection.
-pub fn wait_for_shortcut_release(timeout: Duration) {
+#[cfg(target_os = "linux")]
+pub fn wait_for_shortcut_release(timeout: std::time::Duration) {
+    use std::time::{Duration, Instant};
     let deadline = Instant::now() + timeout;
     while SHORTCUT_HELD.load(Ordering::SeqCst) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
