@@ -14,7 +14,7 @@ use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::Shortcut;
 
-use crate::settings::{self, get_settings, ModelUnloadTimeout, OverlayPosition, ShortcutBinding};
+use crate::settings::{self, ModelUnloadTimeout, OverlayPosition, ShortcutBinding};
 use crate::tray;
 
 use tauri_impl::{
@@ -76,31 +76,14 @@ fn shortcut_in_use(
     })
 }
 
-/// Whether every playback shortcut (play/pause, skip back, skip forward) is off.
-fn playback_shortcuts_disabled(settings: &settings::AppSettings) -> bool {
-    settings::PLAYBACK_BINDINGS.iter().all(|id| {
-        settings
-            .bindings
-            .get(*id)
-            .is_none_or(|binding| is_disabled(&binding.current_binding))
-    })
-}
-
 /// Register the playback shortcuts (called when speaking starts)
 pub fn register_playback_shortcuts(app: &AppHandle) {
-    let settings = get_settings(app);
-    if playback_shortcuts_disabled(&settings) {
-        return;
-    }
     tauri_impl::register_playback_shortcuts(app);
 }
 
-/// Unregister the playback shortcuts (called when speaking stops)
+/// Unregister the playback shortcuts (called when speaking stops). Always
+/// runs, so keys of bindings turned off while speaking are released too.
 pub fn unregister_playback_shortcuts(app: &AppHandle) {
-    let settings = get_settings(app);
-    if playback_shortcuts_disabled(&settings) {
-        return;
-    }
     tauri_impl::unregister_playback_shortcuts(app);
 }
 
@@ -173,13 +156,14 @@ pub fn change_binding(
         }
     };
 
-    // Dynamically-managed shortcuts: just update settings without re-registering.
-    // They are registered/unregistered based on TTS lifecycle state.
+    // Dynamically-managed shortcuts: they are registered only while speech
+    // plays, so save the change and let the sync swap the key if it is.
     if settings::is_playback_binding(&id) && !PLAYBACK_ALWAYS_REGISTERED {
         if let Some(mut b) = settings.bindings.get(&id).cloned() {
             b.current_binding = binding;
             settings.bindings.insert(id.clone(), b.clone());
             settings::write_settings(&app, settings);
+            tauri_impl::resync_playback_shortcuts(&app);
             return Ok(BindingResponse {
                 success: true,
                 binding: Some(b.clone()),

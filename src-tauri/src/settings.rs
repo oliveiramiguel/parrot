@@ -3,9 +3,9 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use specta::Type;
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use tauri::AppHandle;
+use tauri_plugin_global_shortcut::Shortcut;
 use tauri_plugin_store::StoreExt;
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, Type)]
@@ -487,16 +487,37 @@ fn refresh_binding_defaults(settings: &mut AppSettings) -> bool {
 
 /// Adds default bindings that are missing from `settings`. Returns whether
 /// any were added.
+/// A playback shortcut added this way starts off if its default key is
+/// already in use, so it can't take the key of a shortcut the user set.
 fn add_missing_bindings(settings: &mut AppSettings) -> bool {
     let mut added = false;
-    for (id, binding) in get_default_settings().bindings {
-        if let Entry::Vacant(entry) = settings.bindings.entry(id) {
-            debug!("Adding missing binding: {}", entry.key());
-            entry.insert(binding);
-            added = true;
+    for (id, mut binding) in get_default_settings().bindings {
+        if settings.bindings.contains_key(&id) {
+            continue;
         }
+        if is_playback_binding(&id) && key_in_use(&settings.bindings, &binding.current_binding) {
+            debug!("Adding binding {id} turned off: its default key is in use");
+            binding.current_binding = "disabled".to_string();
+        } else {
+            debug!("Adding missing binding: {id}");
+        }
+        settings.bindings.insert(id, binding);
+        added = true;
     }
     added
+}
+
+/// Whether a binding already uses the shortcut `key`.
+fn key_in_use(bindings: &HashMap<String, ShortcutBinding>, key: &str) -> bool {
+    let Ok(shortcut) = key.parse::<Shortcut>() else {
+        return false;
+    };
+    bindings.values().any(|binding| {
+        binding
+            .current_binding
+            .parse::<Shortcut>()
+            .is_ok_and(|other| other == shortcut)
+    })
 }
 
 /// Merges `settings` into the stored object. Fields and bindings this version
@@ -855,7 +876,6 @@ mod tests {
 
     #[test]
     fn playback_bindings_parse_or_are_disabled() {
-        use tauri_plugin_global_shortcut::Shortcut;
         let bindings = get_default_settings().bindings;
         for id in PLAYBACK_BINDINGS {
             let binding = &bindings[id];
@@ -888,6 +908,26 @@ mod tests {
         );
         // The shortcut the user set is kept.
         assert_eq!(speak.current_binding, "ctrl+k");
+    }
+
+    #[test]
+    fn added_binding_starts_off_when_its_key_is_taken() {
+        let mut settings = get_default_settings();
+        let speed_up = settings.bindings.remove(SPEED_UP_BINDING).unwrap();
+        settings
+            .bindings
+            .get_mut(SPEAK_BINDING)
+            .unwrap()
+            .current_binding = speed_up.default_binding.clone();
+        assert!(add_missing_bindings(&mut settings));
+        assert_eq!(
+            settings.bindings[SPEED_UP_BINDING].current_binding,
+            "disabled"
+        );
+        assert_eq!(
+            settings.bindings[SPEAK_BINDING].current_binding,
+            speed_up.default_binding
+        );
     }
 
     #[test]

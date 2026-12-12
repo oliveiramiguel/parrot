@@ -16,6 +16,56 @@ const READ_SAMPLES: usize = 1024;
 /// Silence output at a time while synthesis catches up (10 ms at 24 kHz).
 const SILENCE_SAMPLES: usize = 240;
 
+/// Samples per block of the track (about 2.7 s at 24 kHz).
+const SEGMENT_SAMPLES: usize = 1 << 16;
+
+/// Samples in fixed-size blocks. Appending never moves what's stored, so
+/// it stays quick under the lock the audio thread waits on, unlike a single
+/// `Vec` that copies all of a long speech each time it grows.
+#[derive(Default)]
+struct Track {
+    segments: Vec<Vec<f32>>,
+    len: usize,
+}
+
+impl Track {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn extend(&mut self, mut samples: &[f32]) {
+        while !samples.is_empty() {
+            if self
+                .segments
+                .last()
+                .is_none_or(|segment| segment.len() == SEGMENT_SAMPLES)
+            {
+                self.segments.push(Vec::with_capacity(SEGMENT_SAMPLES));
+            }
+            let segment = self
+                .segments
+                .last_mut()
+                .expect("a segment was just ensured");
+            let n = (SEGMENT_SAMPLES - segment.len()).min(samples.len());
+            segment.extend_from_slice(&samples[..n]);
+            self.len += n;
+            samples = &samples[n..];
+        }
+    }
+
+    /// Appends samples `from..to` to `out`.
+    fn copy_range(&self, from: usize, to: usize, out: &mut Vec<f32>) {
+        let mut pos = from;
+        while pos < to {
+            let segment = &self.segments[pos / SEGMENT_SAMPLES];
+            let offset = pos % SEGMENT_SAMPLES;
+            let n = (SEGMENT_SAMPLES - offset).min(to - pos);
+            out.extend_from_slice(&segment[offset..offset + n]);
+            pos += n;
+        }
+    }
+}
+
 /// One text chunk's place in the track.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkSpan {
@@ -26,7 +76,7 @@ pub struct ChunkSpan {
 
 #[derive(Default)]
 struct State {
-    samples: Vec<f32>,
+    samples: Track,
     chunks: Vec<ChunkSpan>,
     /// No more samples will be appended.
     finished: bool,
@@ -105,7 +155,7 @@ impl PlaybackBuffer {
         }
         let mut state = self.lock();
         let start = state.samples.len();
-        state.samples.extend_from_slice(samples);
+        state.samples.extend(samples);
         let end = state.samples.len();
         state.chunks.push(ChunkSpan { index, start, end });
     }
@@ -114,7 +164,7 @@ impl PlaybackBuffer {
     /// crossfade tail.
     pub fn extend_last_chunk(&self, samples: &[f32]) {
         let mut state = self.lock();
-        state.samples.extend_from_slice(samples);
+        state.samples.extend(samples);
         let end = state.samples.len();
         if let Some(last) = state.chunks.last_mut() {
             last.end = end;
@@ -184,6 +234,16 @@ impl PlaybackBuffer {
         self.lock().pending_seek.take()
     }
 
+    /// Publishes the position heard, unless a seek arrived since the source
+    /// last looked: the seek already published its target. Checked under the
+    /// lock `seek_by` holds, so a seek can't be overwritten.
+    fn publish_played(&self, epoch: u64, position: usize) {
+        let _state = self.lock();
+        if self.seek_epoch.load(Ordering::SeqCst) == epoch {
+            self.played.store(position, Ordering::SeqCst);
+        }
+    }
+
     /// Replaces `out` with up to `max` samples starting at `from`.
     fn read(&self, from: usize, out: &mut Vec<f32>, max: usize) -> Read {
         let state = self.lock();
@@ -196,7 +256,7 @@ impl PlaybackBuffer {
                 Read::Waiting
             };
         }
-        out.extend_from_slice(&state.samples[from..end]);
+        state.samples.copy_range(from, end, out);
         Read::Samples(end - from)
     }
 }
@@ -284,11 +344,9 @@ impl BufferSource {
             if let Some(target) = self.buffer.take_seek() {
                 self.restart_at(target);
             }
-        } else {
-            self.buffer
-                .played
-                .store(self.heard.round() as usize, Ordering::SeqCst);
         }
+        self.buffer
+            .publish_played(self.epoch, self.heard.round() as usize);
 
         let speed = self.buffer.speed();
         if speed != self.tempo {
@@ -504,6 +562,33 @@ mod tests {
         let rest = drain(&mut source, RATE as usize * 3).len() as f32 / RATE as f32;
         assert!((rest - 1.0).abs() < 0.05, "rest took {rest}s");
         assert!(buffer.has_ended());
+    }
+
+    #[test]
+    fn track_reads_across_segments() {
+        let mut track = Track::default();
+        let samples: Vec<f32> = (0..SEGMENT_SAMPLES * 2 + 10).map(|i| i as f32).collect();
+        // Appended in pieces that straddle segment boundaries.
+        for piece in samples.chunks(SEGMENT_SAMPLES / 3 + 7) {
+            track.extend(piece);
+        }
+        assert_eq!(track.len(), samples.len());
+        let mut out = Vec::new();
+        let from = SEGMENT_SAMPLES - 5;
+        let to = SEGMENT_SAMPLES * 2 + 3;
+        track.copy_range(from, to, &mut out);
+        assert_eq!(out, samples[from..to]);
+    }
+
+    #[test]
+    fn a_seek_is_not_overwritten_by_the_position_published_before_it() {
+        let buffer = PlaybackBuffer::new(RATE, 1.0, &[]);
+        buffer.append_chunk(0, &[0.0; 5000]);
+        let epoch = buffer.seek_epoch.load(Ordering::SeqCst);
+        assert_eq!(buffer.seek_by(3000), 3000);
+        // The source publishes what it heard before it saw the seek.
+        buffer.publish_played(epoch, 100);
+        assert_eq!(buffer.played(), 3000);
     }
 
     #[test]

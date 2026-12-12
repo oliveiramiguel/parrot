@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
+use super::tauri_impl::PLAYBACK_ALWAYS_REGISTERED;
 use crate::actions::{seek, step_speed, toggle_pause};
 use crate::managers::tts::TTSManager;
 use crate::settings::{
@@ -45,6 +46,9 @@ pub fn handle_shortcut_event(app: &AppHandle, binding_id: &str, is_pressed: bool
             }
             if speech_has_request(app) {
                 toggle_pause(app);
+            } else if !PLAYBACK_ALWAYS_REGISTERED {
+                // Off Linux a press can still arrive just after speech ends,
+                // before the shortcut is released; it mustn't start reading.
             } else if let Some(coordinator) = app.try_state::<ActionCoordinator>() {
                 coordinator.send(true);
                 coordinator.send(false);

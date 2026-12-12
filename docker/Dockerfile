@@ -16,9 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # belong to them.
 ARG UID=1000
 ARG GID=1000
+# Reuses the group if the image already has the GID (20 on macOS hosts is
+# "dialout" here), and allows a UID that is already taken.
 RUN userdel -r ubuntu 2>/dev/null || true \
-    && groupadd -g "$GID" dev \
-    && useradd -m -u "$UID" -g "$GID" -s /bin/bash dev
+    && (getent group "$GID" >/dev/null || groupadd -g "$GID" dev) \
+    && useradd -m -o -u "$UID" -g "$GID" -s /bin/bash dev
 USER dev
 ENV PATH=/home/dev/.cargo/bin:/home/dev/.bun/bin:$PATH
 
