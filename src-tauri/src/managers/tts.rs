@@ -7,7 +7,7 @@ use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
@@ -394,7 +394,7 @@ impl TTSManager {
     /// Pause/resume active speech.
     /// Returns `true` when playback is paused, `false` when resumed.
     pub fn toggle_pause(&self) -> Result<bool> {
-        let sink_guard = self.current_sink.lock().unwrap();
+        let sink_guard = lock_sink(&self.current_sink);
         let Some(active_sink) = sink_guard.as_ref() else {
             return Err(anyhow!("No active TTS playback"));
         };
@@ -430,8 +430,7 @@ impl TTSManager {
 
     /// The track of the speech playing, once its first chunk is synthesized.
     fn active_playback(&self) -> Option<Arc<PlaybackBuffer>> {
-        let sink_guard = self.current_sink.lock().unwrap_or_else(|p| p.into_inner());
-        sink_guard.as_ref()?.playback.clone()
+        lock_sink(&self.current_sink).as_ref()?.playback.clone()
     }
 
     /// Moves speech back (negative) or forward by `seconds` of the text read
@@ -559,7 +558,7 @@ impl TTSManager {
             let shared_sink = Arc::new(player);
 
             {
-                let mut sink_guard = current_sink.lock().unwrap();
+                let mut sink_guard = lock_sink(&current_sink);
                 if !request_is_active(&generation, &active_request, request_id) {
                     return;
                 }
@@ -841,10 +840,8 @@ impl TTSManager {
         self.active_request.store(0, Ordering::SeqCst);
         self.set_lifecycle_state(TtsLifecycleState::Idle);
 
-        if let Ok(mut sink_guard) = self.current_sink.lock() {
-            if let Some(active_sink) = sink_guard.take() {
-                active_sink.sink.stop();
-            }
+        if let Some(active_sink) = lock_sink(&self.current_sink).take() {
+            active_sink.sink.stop();
         }
 
         end_speech_ui(&self.app_handle);
@@ -1309,32 +1306,32 @@ fn normalize_kokoro_language_code(language: Option<&str>) -> Option<&'static str
     }
 }
 
+/// Locks the playing sink. Taking or replacing it can't leave it half-updated,
+/// so a poisoned lock is recovered.
+fn lock_sink(current_sink: &Mutex<Option<ActiveSink>>) -> MutexGuard<'_, Option<ActiveSink>> {
+    current_sink.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// Gives the request's sink the buffer it plays, so it can be seeked.
 fn set_sink_playback(
     current_sink: &Arc<Mutex<Option<ActiveSink>>>,
     request_id: u64,
     playback: Arc<PlaybackBuffer>,
 ) {
-    if let Ok(mut sink_guard) = current_sink.lock() {
-        if let Some(active_sink) = sink_guard
-            .as_mut()
-            .filter(|active_sink| active_sink.request_id == request_id)
-        {
-            active_sink.playback = Some(playback);
-        }
+    if let Some(active_sink) = lock_sink(current_sink)
+        .as_mut()
+        .filter(|active_sink| active_sink.request_id == request_id)
+    {
+        active_sink.playback = Some(playback);
     }
 }
 
 fn clear_sink_if_owned_by_request(current_sink: &Arc<Mutex<Option<ActiveSink>>>, request_id: u64) {
-    if let Ok(mut sink_guard) = current_sink.lock() {
-        let is_owned = sink_guard
-            .as_ref()
-            .map(|active_sink| active_sink.request_id == request_id)
-            .unwrap_or(false);
-        if !is_owned {
-            return;
-        }
-
+    let mut sink_guard = lock_sink(current_sink);
+    if sink_guard
+        .as_ref()
+        .is_some_and(|active_sink| active_sink.request_id == request_id)
+    {
         if let Some(active_sink) = sink_guard.take() {
             active_sink.sink.stop();
         }
