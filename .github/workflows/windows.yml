@@ -1,0 +1,16 @@
+name: Windows Installer
+
+# Builds the fork's Windows installer without signing keys, which Test Build
+# needs. Run it from the Actions tab and download the installer from the run.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: "windows-latest"
+      target: "x86_64-pc-windows-msvc"
+      upload-artifacts: true
