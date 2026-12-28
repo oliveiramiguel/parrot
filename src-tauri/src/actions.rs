@@ -52,12 +52,6 @@ pub fn step_speed(app: &AppHandle, faster: bool) -> f32 {
     )
 }
 
-/// Cycles the speech speed, as the overlay's speed button does.
-pub fn cycle_speed(app: &AppHandle) -> f32 {
-    let current = settings::get_settings(app).tts_speed;
-    set_speed(app, settings::cycle_speed(current))
-}
-
 /// How long to wait for the app to put the copied selection on the clipboard.
 #[cfg(any(target_os = "macos", windows))]
 const COPY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);

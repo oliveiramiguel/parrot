@@ -300,13 +300,6 @@ async toggleTtsPause() : Promise<Result<boolean, string>> {
 }
 },
 /**
- * Cycles the speech speed (1x to 3x, then 1x again), applying it to the
- * speech playing. Returns the new speed.
- */
-async cycleTtsSpeed() : Promise<number> {
-    return await TAURI_INVOKE("cycle_tts_speed");
-},
-/**
  * Skips the speech playing back or forward by the seek setting's seconds.
  */
 async seekTts(forward: boolean) : Promise<Result<null, string>> {

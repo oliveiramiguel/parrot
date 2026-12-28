@@ -251,9 +251,8 @@ pub const MAX_TTS_SPEED: f32 = 3.0;
 pub const MIN_TTS_SPEED: f32 = 0.5;
 
 /// Speeds the speed shortcuts step through: 0.5x to 3x in steps of 0.25.
+/// The overlay and Settings offer the same ones (TTS_SPEEDS in ttsSpeed.ts).
 pub const SPEED_STEPS: [f32; 11] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
-/// Speeds the overlay's speed button cycles through: 1x to 3x.
-pub const SPEED_CYCLE: [f32; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
 
 fn default_seek_seconds() -> u32 {
     5
@@ -609,16 +608,6 @@ pub fn step_speed(steps: &[f32], current: f32, faster: bool) -> f32 {
     found.unwrap_or(current)
 }
 
-/// The speed after `current` for the overlay's button, back to the first
-/// after the last.
-pub fn cycle_speed(current: f32) -> f32 {
-    SPEED_CYCLE
-        .iter()
-        .copied()
-        .find(|&s| s > current + 0.01)
-        .unwrap_or(SPEED_CYCLE[0])
-}
-
 pub fn get_history_limit(app: &AppHandle) -> usize {
     let settings = get_settings(app);
     settings.history_limit
@@ -861,17 +850,13 @@ mod tests {
     }
 
     #[test]
-    fn speed_steps_and_cycle() {
+    fn speed_steps_up_and_down() {
         assert_eq!(step_speed(&SPEED_STEPS, 1.0, true), 1.25);
         assert_eq!(step_speed(&SPEED_STEPS, 1.0, false), 0.75);
         assert_eq!(step_speed(&SPEED_STEPS, 3.0, true), 3.0);
         assert_eq!(step_speed(&SPEED_STEPS, 0.5, false), 0.5);
         assert_eq!(step_speed(&SPEED_STEPS, 1.5, true), 1.75);
         assert_eq!(step_speed(&SPEED_STEPS, 2.5, false), 2.25);
-        assert_eq!(cycle_speed(1.0), 1.25);
-        assert_eq!(cycle_speed(2.5), 2.75);
-        assert_eq!(cycle_speed(0.75), 1.0);
-        assert_eq!(cycle_speed(3.0), 1.0);
     }
 
     #[test]

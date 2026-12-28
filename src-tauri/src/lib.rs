@@ -333,7 +333,6 @@ pub fn run() {
         commands::preload_tts_model,
         commands::toggle_tts_pause,
         commands::seek_tts,
-        commands::cycle_tts_speed,
         commands::audio::get_available_output_devices,
         commands::audio::set_selected_output_device,
         commands::history::get_history_entries,

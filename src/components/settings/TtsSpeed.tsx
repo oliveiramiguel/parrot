@@ -5,6 +5,7 @@ import { Dropdown } from "../ui/Dropdown";
 import { SettingContainer } from "../ui/SettingContainer";
 import { useSettings } from "../../hooks/useSettings";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { TTS_SPEEDS } from "../../lib/utils/ttsSpeed";
 
 export const TtsSpeed: React.FC = React.memo(() => {
   const { t } = useTranslation();
@@ -22,11 +23,10 @@ export const TtsSpeed: React.FC = React.memo(() => {
     };
   }, []);
 
-  // 0.5x to 3x in steps of 0.25, as the speed shortcuts step.
-  const options = Array.from({ length: 11 }, (_, i) => {
-    const speed = 0.5 + i * 0.25;
-    return { value: String(speed), label: `${speed.toFixed(2)}x` };
-  });
+  const options = TTS_SPEEDS.map((speed) => ({
+    value: String(speed),
+    label: `${speed.toFixed(2)}x`,
+  }));
 
   return (
     <SettingContainer

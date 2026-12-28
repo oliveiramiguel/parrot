@@ -81,10 +81,10 @@ Upstream synthesized each chunk, time-stretched it to the chosen speed, and appe
 ### Speed and skip settings (`settings.rs`, `actions.rs`, `commands/mod.rs`)
 
 - Speed ranges from 0.5x to 3x (`MIN_TTS_SPEED`, `MAX_TTS_SPEED`). The time stretcher allows up to 4x.
-- `SPEED_STEPS` holds 0.5 to 3 in steps of 0.25, for the shortcuts. `SPEED_CYCLE` holds 1 to 3, for the overlay button, which wraps back to 1.
-- `actions::set_speed` is the single entry point. It clamps the speed, saves it to settings (later readings start at it), applies it to the speech playing, and emits `tts-speed-changed` to all windows. `step_speed` and `cycle_speed` build on it. The `change_tts_speed_setting` command also goes through it.
+- `SPEED_STEPS` holds 0.5 to 3 in steps of 0.25, for the shortcuts. `TTS_SPEEDS` in `src/lib/utils/ttsSpeed.ts` holds the same speeds for the overlay menu and the settings dropdown. Keep the two in sync.
+- `actions::set_speed` is the single entry point. It clamps the speed, saves it to settings (later readings start at it), applies it to the speech playing, and emits `tts-speed-changed` to all windows. `step_speed` builds on it. The `change_tts_speed_setting` command, which the overlay menu and the settings use, also goes through it.
 - `seek_seconds` is a new setting: 5 s by default, 5/10/15/30 in the UI, clamped to 1..60. It's applied by the `seek_tts(forward)` command and `actions::seek`.
-- New commands: `seek_tts`, `cycle_tts_speed`, `change_seek_seconds_setting`.
+- New commands: `seek_tts`, `change_seek_seconds_setting`.
 
 ### Shortcuts (`settings.rs`, `shortcut/`)
 
@@ -106,7 +106,7 @@ Copy still can't work in terminals, where Ctrl+C interrupts instead of copying. 
 
 ### Overlay (`src/overlay/SpeakingOverlay.tsx`, `.css`; `src-tauri/src/overlay.rs`)
 
-- Adds skip back and forward buttons (RotateCcw/RotateCw), a speed button that shows e.g. "1.5x" and cycles on click, and a 2 px progress bar along the bottom of the pill (synthesized part lighter, played part green).
+- Adds skip back and forward buttons (RotateCcw/RotateCw), a speed button that shows e.g. "1.5x" and opens a native menu of speeds (as upstream does from 26.12.4), and a 2 px progress bar along the bottom of the pill (synthesized part lighter, played part green).
 - The pill grew to 632 px wide. `OVERLAY_WIDTH` in `overlay.rs` is 664, which is the pill plus a 16 px margin on each side. Keep the two in sync.
 - The overlay is off by default on Linux, an upstream choice. Turn it on in Advanced → Show Overlay. On Cinnamon gtk-layer-shell isn't available, so it's a regular transparent window.
 - WebKitGTK in that transparent window left fragments of old captions on screen. Two mitigations are in place, pending confirmation from the user. The progress bar moves with `transform: scaleX()` on its own layer (`will-change: transform`) instead of animating `width`. The caption `<p>` is keyed by its text, so each caption is a new element painted whole. If fragments persist, the next step is an opaque overlay background on Linux.
@@ -126,10 +126,17 @@ Copy still can't work in terminals, where Ctrl+C interrupts instead of copying. 
 | `tts-speed-changed` | `actions::set_speed`, playback start | all windows | speed (f32)                      |
 | `tts-progress`      | `overlay_updater`                    | overlay     | `{ played, synthesized }` (0..1) |
 
+## Taken from upstream since the fork
+
+The fork started at `94c231e` (2026-12-03). Upstream was reviewed up to `10efa7a` (2026-12-23, after 26.12.4), and fixes are cherry-picked with `-x` instead of merged, because `tts.rs` and the overlay have diverged.
+
+- Taken: `f47feee` (SIGUSR1: WebKitGTK sends it to its own process, which stopped and restarted long reads), `bac2dc8`, `02d0ef4`, `166c3b3`, `53ee1d8` and `2416969`. Release builds now unwind on panic, so locks must recover from poisoning.
+- Left out on purpose: the Phonon-31M model (English only) with the per-model voices and voice refactor that came with it, restarting the read on a speed change (ours changes it live), and the redesigned overlay.
+
 ## Known limits and open items
 
 - On a machine where synthesis runs at about 2.9x real time (rtf 0.35), playback at 3x can catch up with synthesis and pause briefly on long texts. Up to about 2.75x it stays ahead.
 - The updater still points at upstream releases. Users of the fork should turn off Advanced → Update Checks, or point `plugins.updater` in `tauri.conf.json` at the fork with its own signing key.
 - No global shortcut works on Wayland. Upstream suggests `pkill -USR2 -n parrot` for speak. Playback actions have no signal equivalent yet.
-- Still to confirm on a real desktop: the caption repaint fix and the Models scroll fix.
+- Still to confirm on a real desktop: the caption repaint fix, the Models scroll fix, and the overlay speed menu opening from the unfocusable window on Cinnamon.
 - Tests: `playback.rs` covers playing, waiting, seeking (including past synthesized audio), speed changes mid-track and length estimates. `settings.rs` covers speed stepping, default bindings parsing and refreshing defaults. `shortcut/mod.rs` covers turned-off shortcuts staying off. UI changes have no Playwright tests yet.

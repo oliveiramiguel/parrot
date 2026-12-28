@@ -1,8 +1,11 @@
+import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { Menu, type MenuOptions } from "@tauri-apps/api/menu";
 import { Pause, Play, RotateCcw, RotateCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands } from "@/bindings";
+import { TTS_SPEEDS } from "@/lib/utils/ttsSpeed";
 import { PixelParrot } from "./PixelParrot";
 import "./SpeakingOverlay.css";
 
@@ -24,6 +27,23 @@ const NO_PROGRESS: ProgressPayload = { played: 0, synthesized: 0 };
 
 /** "1.25", "1.5", "2": the speed without trailing zeros. */
 const formatSpeed = (speed: number) => String(Math.round(speed * 100) / 100);
+
+/** The last menu opened, released when the next one opens. */
+let lastMenu: Menu | null = null;
+
+/**
+ * Opens a native menu at `button`. A native menu can extend past the
+ * overlay's small window.
+ */
+async function openMenu(button: HTMLElement, items: MenuOptions["items"]) {
+  const { left, top } = button.getBoundingClientRect();
+  // Closing a menu also drops its items' click handlers, and a click can
+  // arrive after `popup()` returns. So each menu stays until the next opens.
+  await lastMenu?.close();
+  const menu = await Menu.new({ items });
+  lastMenu = menu;
+  await menu.popup(new LogicalPosition(left, top));
+}
 
 export default function SpeakingOverlay() {
   const { t } = useTranslation();
@@ -64,7 +84,17 @@ export default function SpeakingOverlay() {
     if (result.status === "ok") setPaused(result.data);
   };
 
-  const cycleSpeed = async () => setSpeed(await commands.cycleTtsSpeed());
+  // The speed applies to the speech playing at once. The backend then sends
+  // `tts-speed-changed`, which updates the button.
+  const openSpeedMenu = (button: HTMLElement) =>
+    openMenu(
+      button,
+      TTS_SPEEDS.map((value) => ({
+        text: t("overlay.speedValue", { speed: formatSpeed(value) }),
+        checked: value === speed,
+        action: () => void commands.changeTtsSpeedSetting(value),
+      })),
+    );
 
   const speaking = state === "speaking";
   const pauseLabel = paused ? t("overlay.resume") : t("overlay.pause");
@@ -116,10 +146,11 @@ export default function SpeakingOverlay() {
         <button
           type="button"
           className="control speed"
-          onClick={cycleSpeed}
+          onClick={(event) => void openSpeedMenu(event.currentTarget)}
           disabled={!speaking}
           title={speedLabel}
           aria-label={speedLabel}
+          aria-haspopup="menu"
         >
           {t("overlay.speedValue", { speed: formatSpeed(speed) })}
         </button>

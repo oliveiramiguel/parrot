@@ -194,14 +194,6 @@ pub fn toggle_tts_pause(tts_manager: State<'_, Arc<TTSManager>>) -> Result<bool,
         .map_err(|e| format!("Failed to toggle TTS pause: {}", e))
 }
 
-/// Cycles the speech speed (1x to 3x, then 1x again), applying it to the
-/// speech playing. Returns the new speed.
-#[specta::specta]
-#[tauri::command]
-pub fn cycle_tts_speed(app: AppHandle) -> f32 {
-    crate::actions::cycle_speed(&app)
-}
-
 /// Skips the speech playing back or forward by the seek setting's seconds.
 #[specta::specta]
 #[tauri::command]
