@@ -3,6 +3,7 @@
 mod handler;
 mod tauri_impl;
 
+pub use handler::run_action;
 #[cfg(target_os = "linux")]
 pub use handler::wait_for_shortcut_release;
 

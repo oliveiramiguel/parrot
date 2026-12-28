@@ -74,6 +74,12 @@ pub fn handle_shortcut_event(app: &AppHandle, binding_id: &str, is_pressed: bool
     }
 }
 
+/// Runs a shortcut's action once, as pressing and releasing its keys does.
+pub fn run_action(app: &AppHandle, binding_id: &str) {
+    handle_shortcut_event(app, binding_id, true);
+    handle_shortcut_event(app, binding_id, false);
+}
+
 /// Whether speech is being prepared, playing or paused.
 fn speech_has_request(app: &AppHandle) -> bool {
     app.try_state::<Arc<TTSManager>>()

@@ -281,6 +281,12 @@ fn initialize_core_logic(
     overlay::create_speaking_overlay(app_handle);
 }
 
+/// The shortcut ID after `--action` in a command line.
+fn action_argument(args: &[String]) -> Option<&str> {
+    let flag = args.iter().position(|arg| arg == "--action")?;
+    args.get(flag + 1).map(String::as_str)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Release builds unwind, so the app keeps running after a panic and has no
@@ -383,8 +389,13 @@ pub fn run() {
     let builder = builder.plugin(tauri_nspanel::init());
 
     builder
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // `parrot --action <shortcut>` runs a shortcut's action here, for
+            // desktops where Parrot can't register shortcuts (Wayland).
+            match action_argument(&args) {
+                Some(id) => shortcut::run_action(app, id),
+                None => show_main_window(app),
+            }
         }))
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
@@ -452,4 +463,20 @@ pub fn run() {
         .invoke_handler(specta_builder.invoke_handler())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::action_argument;
+
+    #[test]
+    fn reads_the_action_from_the_command_line() {
+        let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            action_argument(&args("parrot --action seek_back")),
+            Some("seek_back")
+        );
+        assert_eq!(action_argument(&args("parrot --action")), None);
+        assert_eq!(action_argument(&args("parrot")), None);
+    }
 }

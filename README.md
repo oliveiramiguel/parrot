@@ -51,6 +51,12 @@ On Wayland, set up the shortcut in your desktop environment: bind a key to run t
 pkill -USR2 -n parrot
 ```
 
+With Parrot already running, `parrot --action <shortcut>` does the same for every shortcut: `speak`, `play_pause`, `seek_back`, `seek_forward`, `speed_down` and `speed_up`. On Linux Mint, this script from the repository adds all six to Cinnamon (`remove` takes them out again):
+
+```sh
+scripts/cinnamon-shortcuts.py add
+```
+
 Don't bind `pkill -USR1`. WebKitGTK, the web engine inside Parrot, uses that signal internally.
 
 <details>

@@ -98,6 +98,14 @@ Upstream synthesized each chunk, time-stretched it to the chosen speed, and appe
 - `reset_incompatible_bindings` skips playback bindings that are turned off. Without this, a turned-off shortcut was "repaired" back to its default on every launch on Linux.
 - `change_binding`, `suspend_binding` and `resume_binding` handle `"disabled"` (never register or unregister it) and the Linux always-registered case.
 
+### Wayland (`main.rs`, `lib.rs`, `overlay.rs`, `scripts/cinnamon-shortcuts.py`)
+
+- Apps can't register global shortcuts on Wayland, and Cinnamon 6.8 has no GlobalShortcuts portal. `parrot --action <binding id>` instead hands the action to the running app through the single-instance plugin, which runs `shortcut::run_action`. The desktop owns the keys. If Parrot isn't running, the command just opens it.
+- `scripts/cinnamon-shortcuts.py add|remove|list` puts those commands in Cinnamon's custom shortcuts, with the same keys as the Linux defaults. Remove them on X11, where Parrot registers the keys itself.
+- On Cinnamon's Wayland session the layer-shell overlay never appears, so `main.rs` sets `GDK_BACKEND=x11` there and Parrot runs through XWayland. A `GDK_BACKEND` set by the user wins.
+- Reading the selection falls back to PRIMARY on Wayland, which works on Cinnamon.
+- The overlay's `resizable` must be right when the window is built. tao sets it again on the window's first configure event, so changing it later is undone and the window stays 200 px tall: pushed up by the screen edge, and blocking clicks under the pill.
+
 ### Copying the selection on X11 (`actions.rs`, `shortcut/handler.rs`)
 
 A global shortcut is an X11 key grab: while its key is held, **every** key event goes to Parrot. Upstream sent Ctrl+C 40 ms after the press, so with a normal keypress the copy went to Parrot itself and "Copy produced no text" was logged. It only worked with very quick taps, such as Ctrl+Space with a fast Space. `handle_shortcut_event` now tracks whether a shortcut key is held, and on Linux `speak_selection` waits for the release (up to 1.5 s) before copying. The clipboard manager Diodon was suspected and ruled out: copying works with it running.
@@ -137,6 +145,6 @@ The fork started at `94c231e` (2026-12-03). Upstream was reviewed up to `10efa7a
 
 - On a machine where synthesis runs at about 2.9x real time (rtf 0.35), playback at 3x can catch up with synthesis and pause briefly on long texts. Up to about 2.75x it stays ahead.
 - The updater still points at upstream releases. Users of the fork should turn off Advanced → Update Checks, or point `plugins.updater` in `tauri.conf.json` at the fork with its own signing key.
-- No global shortcut works on Wayland. Upstream suggests `pkill -USR2 -n parrot` for speak. Playback actions have no signal equivalent yet.
+- No shortcut set in Parrot works on Wayland. Bind `parrot --action` in the desktop instead (see Wayland above).
 - Still to confirm on a real desktop: the caption repaint fix, the Models scroll fix, and the overlay speed menu opening from the unfocusable window on Cinnamon.
 - Tests: `playback.rs` covers playing, waiting, seeking (including past synthesized audio), speed changes mid-track and length estimates. `settings.rs` covers speed stepping, default bindings parsing and refreshing defaults. `shortcut/mod.rs` covers turned-off shortcuts staying off. UI changes have no Playwright tests yet.

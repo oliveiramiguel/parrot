@@ -79,10 +79,9 @@ fn update_gtk_layer_shell_anchors(overlay_window: &WebviewWindow) {
     });
 }
 
-/// Initializes GTK layer shell for Linux overlay window
-/// Returns true if layer shell was successfully initialized, false otherwise
+/// Whether the overlay should be a layer-shell window.
 #[cfg(target_os = "linux")]
-fn init_gtk_layer_shell(overlay_window: &WebviewWindow) -> bool {
+fn use_gtk_layer_shell() -> bool {
     // On KDE Wayland, layer-shell init has shown protocol instability.
     // Fall back to regular always-on-top overlay behavior (as in v0.7.1).
     let is_wayland = env::var("WAYLAND_DISPLAY").is_ok()
@@ -98,10 +97,13 @@ fn init_gtk_layer_shell(overlay_window: &WebviewWindow) -> bool {
         return false;
     }
 
-    if !gtk_layer_shell::is_supported() {
-        return false;
-    }
+    gtk_layer_shell::is_supported()
+}
 
+/// Initializes GTK layer shell for Linux overlay window
+/// Returns true if layer shell was successfully initialized, false otherwise
+#[cfg(target_os = "linux")]
+fn init_gtk_layer_shell(overlay_window: &WebviewWindow) -> bool {
     // Try to get the GTK window from the Tauri webview
     if let Ok(gtk_window) = overlay_window.gtk_window() {
         // Initialize layer shell
@@ -230,13 +232,25 @@ pub fn create_speaking_overlay(app_handle: &AppHandle) {
         return;
     }
 
+    // GTK keeps non-resizable windows at least as big as the webview's natural
+    // size (200 px tall), so the overlay could not shrink to fit. Layer-shell
+    // surfaces stop drawing when resizable, so only regular windows are. It has
+    // to be set here: Tauri applies this value again when the window first
+    // appears, which would undo a later change.
+    #[cfg(target_os = "linux")]
+    let layer_shell = use_gtk_layer_shell();
+    #[cfg(target_os = "linux")]
+    let resizable = !layer_shell;
+    #[cfg(not(target_os = "linux"))]
+    let resizable = false;
+
     let mut builder = WebviewWindowBuilder::new(
         app_handle,
         OVERLAY_LABEL,
         WebviewUrl::App(OVERLAY_URL.into()),
     )
     .title("Speaking")
-    .resizable(false)
+    .resizable(resizable)
     .focusable(false)
     .inner_size(OVERLAY_WIDTH, OVERLAY_HEIGHT)
     .shadow(false)
@@ -258,19 +272,15 @@ pub fn create_speaking_overlay(app_handle: &AppHandle) {
     match builder.build() {
         #[cfg(target_os = "linux")]
         Ok(window) => {
-            if init_gtk_layer_shell(&window) {
+            if layer_shell && init_gtk_layer_shell(&window) {
                 debug!("GTK layer shell initialized for overlay window");
             } else {
                 debug!("GTK layer shell not available, falling back to regular window");
-                // GTK keeps non-resizable windows at least as big as the
-                // webview's natural size (200 px tall), so the overlay could
-                // not shrink to fit. Layer-shell surfaces stop drawing when
-                // resizable, so only regular windows get this.
+                // Resizable, but only to this one size.
                 let size = tauri::Size::Logical(tauri::LogicalSize {
                     width: OVERLAY_WIDTH,
                     height: OVERLAY_HEIGHT,
                 });
-                let _ = window.set_resizable(true);
                 let _ = window.set_min_size(Some(size));
                 let _ = window.set_max_size(Some(size));
                 let _ = window.set_size(size);
