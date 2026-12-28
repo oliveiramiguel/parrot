@@ -550,6 +550,16 @@ fn to_object(settings: &AppSettings) -> Map<String, Value> {
     }
 }
 
+/// Reads stored settings with this version's bindings: the ones an older
+/// version didn't have, and current defaults. Returns the settings and
+/// whether they differ from what is stored.
+fn read_settings(stored: &Value) -> (AppSettings, bool) {
+    let (mut settings, repaired) = parse_settings(stored);
+    let added = add_missing_bindings(&mut settings);
+    let refreshed = refresh_binding_defaults(&mut settings);
+    (settings, repaired || added || refreshed)
+}
+
 pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
     let store = app
         .store(SETTINGS_STORE_PATH)
@@ -561,11 +571,9 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
         return defaults;
     };
 
-    let (mut settings, repaired) = parse_settings(&stored);
+    let (settings, changed) = read_settings(&stored);
     debug!("Found existing settings: {:?}", settings);
-    let added = add_missing_bindings(&mut settings);
-    let refreshed = refresh_binding_defaults(&mut settings);
-    if repaired || added || refreshed {
+    if changed {
         store.set("settings", merge_into_stored(Some(stored), &settings));
     }
     settings
@@ -577,7 +585,9 @@ pub fn get_settings(app: &AppHandle) -> AppSettings {
         .expect("Failed to initialize store");
 
     match store.get("settings") {
-        Some(stored) => parse_settings(&stored).0,
+        // The settings page can ask before the shortcuts are initialized,
+        // which is when an upgrade's new bindings are saved.
+        Some(stored) => read_settings(&stored).0,
         None => get_default_settings(),
     }
 }
@@ -847,6 +857,22 @@ mod tests {
         let (mut settings, repaired) = parse_settings(&stored_defaults());
         assert!(!repaired);
         assert!(!add_missing_bindings(&mut settings));
+    }
+
+    #[test]
+    fn settings_from_an_older_version_are_read_with_every_binding() {
+        let mut stored = serde_json::to_value(get_default_settings()).unwrap();
+        let bindings = stored["bindings"].as_object_mut().unwrap();
+        bindings.retain(|id, _| id == SPEAK_BINDING || id == PLAY_PAUSE_BINDING);
+
+        let (settings, changed) = read_settings(&stored);
+
+        assert!(changed);
+        for id in PLAYBACK_BINDINGS {
+            assert!(settings.bindings.contains_key(id), "{id}");
+        }
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert!(!read_settings(&saved).1, "nothing left to add");
     }
 
     #[test]
