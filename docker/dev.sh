@@ -28,6 +28,8 @@ build_image() {
     "$ROOT/docker"
 }
 
+# ONNX Runtime is downloaded into target, not the container's home: builds
+# remember where it was, and the home is gone when the container exits.
 run() {
   if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     build_image
@@ -38,6 +40,7 @@ run() {
     -v "$ROOT:/work" \
     -v "${CARGO_VOLUMES[0]}:/home/dev/.cargo/registry" \
     -v "${CARGO_VOLUMES[1]}:/home/dev/.cargo/git" \
+    -e ORT_CACHE_DIR=/work/src-tauri/target/ort-cache \
     "$IMAGE" bash -c "$1"
 }
 
